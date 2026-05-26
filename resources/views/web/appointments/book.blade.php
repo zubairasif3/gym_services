@@ -97,7 +97,10 @@
                             <p><strong>{{ __('web.booking.time') }}</strong> <span id="slot-modal-time"></span></p>
                             <p><strong>{{ __('web.booking.status') }}</strong> <span id="slot-modal-status" class="badge"></span></p>
                         </div>
-                        <div class="modal-footer" style="border-color: #404040;">
+                        <div class="modal-footer d-flex justify-content-end flex-wrap gap-2" style="border-color: #404040;">
+                            <button type="button" id="slot-modal-btn-confirm" class="booking-btn booking-btn-primary" style="display: none;">
+                                <i class="far fa-calendar-check"></i> {{ __('web.booking.confirm') }}
+                            </button>
                             <button type="button" class="booking-btn booking-btn-outline" data-bs-dismiss="modal">{{ __('web.booking.close') }}</button>
                         </div>
                     </div>
@@ -781,6 +784,10 @@ document.addEventListener('DOMContentLoaded', function() {
         addSlotTitle: @json(__('web.booking.add_slot_title')),
         statusConfirmed: @json(__('web.booking.status_confirmed')),
         statusPending: @json(__('web.booking.status_pending')),
+        confirmAppointmentTitle: @json(__('web.booking.confirm_appointment')),
+        confirmPendingAppointmentPrompt: @json(__('web.booking.confirm_pending_appointment_prompt')),
+        confirmAppointmentSuccess: @json(__('web.booking.confirm_appointment_success')),
+        confirmAppointmentFailed: @json(__('web.booking.confirm_appointment_failed')),
     };
 
     console.log('[Booking] Debug:', bookingDebug);
@@ -848,6 +855,7 @@ document.addEventListener('DOMContentLoaded', function() {
     let selectedTimeDisplay = null;
     let selectedDurationMinutes = 30;
     let calendar = null;
+    let slotModalAppointmentId = null;
 
     const serviceSelect = document.getElementById('service-select');
     const calendarContainer = document.getElementById('calendar-container');
@@ -883,6 +891,88 @@ document.addEventListener('DOMContentLoaded', function() {
         selectedDate = null;
         selectedTime = null;
     });
+
+    var slotModalConfirmBtn = document.getElementById('slot-modal-btn-confirm');
+    if (slotModalConfirmBtn) {
+        slotModalConfirmBtn.addEventListener('click', function() {
+            if (!slotModalAppointmentId) {
+                return;
+            }
+            bookingSwal.fire({
+                icon: 'question',
+                title: webTranslations.confirmAppointmentTitle,
+                text: webTranslations.confirmPendingAppointmentPrompt,
+                showCancelButton: true,
+                confirmButtonText: webTranslations.confirmLabel,
+                cancelButtonText: webTranslations.cancelButton,
+                confirmButtonColor: '#00b3f1',
+                cancelButtonColor: '#6b7280',
+            }).then(function(res) {
+                if (!res.isConfirmed) {
+                    return;
+                }
+                slotModalConfirmBtn.disabled = true;
+                fetch('/appointments/' + slotModalAppointmentId + '/confirm', {
+                    method: 'POST',
+                    headers: {
+                        'X-CSRF-TOKEN': '{{ csrf_token() }}',
+                        'Accept': 'application/json',
+                        'Content-Type': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                    },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({}),
+                })
+                    .then(function(response) {
+                        return response.json().then(function(data) {
+                            return { response: response, data: data };
+                        });
+                    })
+                    .then(function(result) {
+                        slotModalConfirmBtn.disabled = false;
+                        if (result.response.ok && result.data.success) {
+                            var modalEl = document.getElementById('appointment-details-modal');
+                            if (modalEl && typeof bootstrap !== 'undefined') {
+                                var inst = bootstrap.Modal.getInstance(modalEl);
+                                if (inst) {
+                                    inst.hide();
+                                }
+                            }
+                            slotModalAppointmentId = null;
+                            slotModalConfirmBtn.style.display = 'none';
+                            if (calendar) {
+                                calendar.refetchEvents();
+                            }
+                            bookingSwal.fire({
+                                icon: 'success',
+                                title: webTranslations.ok,
+                                text: result.data.message || webTranslations.confirmAppointmentSuccess,
+                                confirmButtonText: webTranslations.ok,
+                                confirmButtonColor: '#00b3f1',
+                            });
+                        } else {
+                            bookingSwal.fire({
+                                icon: 'error',
+                                title: webTranslations.error,
+                                text: (result.data && result.data.error) || webTranslations.confirmAppointmentFailed,
+                                confirmButtonText: webTranslations.ok,
+                                confirmButtonColor: '#00b3f1',
+                            });
+                        }
+                    })
+                    .catch(function() {
+                        slotModalConfirmBtn.disabled = false;
+                        bookingSwal.fire({
+                            icon: 'error',
+                            title: webTranslations.error,
+                            text: webTranslations.errorTryAgain,
+                            confirmButtonText: webTranslations.ok,
+                            confirmButtonColor: '#00b3f1',
+                        });
+                    });
+            });
+        });
+    }
 
     function initCalendar() {
         if (calendar) {
@@ -1220,6 +1310,13 @@ document.addEventListener('DOMContentLoaded', function() {
                             var statusEl = document.getElementById('slot-modal-status');
                             statusEl.textContent = formatSlotStatusLabel(props.status, info.event.title);
                             statusEl.className = 'badge ' + (props.status === 'confirmed' ? 'bg-success' : ((props.status === 'pending' || isWaitingSlotTitle(info.event.title)) ? 'bg-warning text-dark' : 'bg-secondary'));
+                            var confirmBtn = document.getElementById('slot-modal-btn-confirm');
+                            var canConfirm = !!(props.appointment_id && (props.status === 'pending' || isWaitingSlotTitle(info.event.title)));
+                            slotModalAppointmentId = canConfirm ? props.appointment_id : null;
+                            if (confirmBtn) {
+                                confirmBtn.style.display = canConfirm ? '' : 'none';
+                                confirmBtn.disabled = false;
+                            }
                             var modal = new bootstrap.Modal(modalEl);
                             modal.show();
                         }

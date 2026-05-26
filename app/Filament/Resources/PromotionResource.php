@@ -18,6 +18,7 @@ use Filament\Tables\Columns\TextColumn;
 use Filament\Forms\Components\TextInput;
 use Filament\Tables\Columns\NumberColumn;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Validation\Rule;
 use Filament\Tables\Columns\BooleanColumn;
 use App\Filament\Resources\PromotionResource\Pages;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
@@ -57,8 +58,29 @@ class PromotionResource extends Resource
                                 // Promotion Fields
                                 Select::make('service_id')
                                     ->label(__('admin.fields.select_service'))
-                                    ->relationship('service', 'title')
-                                    ->required(),
+                                    ->relationship(
+                                        'service',
+                                        'title',
+                                        function (Builder $query) {
+                                            $user = auth()->user();
+                                            if ($user && $user->user_type != 1) {
+                                                $query->where('user_id', $user->id);
+                                            }
+
+                                            return $query;
+                                        }
+                                    )
+                                    ->required()
+                                    ->rules(function () {
+                                        $user = auth()->user();
+                                        if (! $user || $user->user_type == 1) {
+                                            return [];
+                                        }
+
+                                        return [
+                                            Rule::exists('services', 'id')->where('user_id', $user->id),
+                                        ];
+                                    }),
 
                                 TextInput::make('rate_per_impression')
                                     ->label(__('admin.fields.rate_per_impression'))
@@ -124,6 +146,21 @@ class PromotionResource extends Resource
                     Tables\Actions\DeleteBulkAction::make(),
                 ]),
             ]);
+    }
+
+    public static function getEloquentQuery(): Builder
+    {
+        $query = parent::getEloquentQuery();
+
+        $user = auth()->user();
+
+        if ($user && $user->user_type != 1) {
+            $query->whereHas('service', function (Builder $q) use ($user) {
+                $q->where('user_id', $user->id);
+            });
+        }
+
+        return $query;
     }
 
     public static function getRelations(): array

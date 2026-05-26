@@ -660,6 +660,7 @@ class AppointmentController extends Controller
                         $extendedProps['client_name'] = trim(($appointment->client_name ?? '') . ' ' . ($appointment->client_surname ?? ''));
                         $extendedProps['client_email'] = $appointment->client_email ?? '';
                         $extendedProps['client_phone'] = $appointment->client_phone ?? '';
+                        $extendedProps['appointment_id'] = $appointment->id;
                     }
 
                     $events[] = [
@@ -748,23 +749,28 @@ class AppointmentController extends Controller
                 default => ($appointment->external_color ?? '#0ea5e9'),
             };
 
+            $externalExtended = [
+                'time' => $appointment->appointment_time->format('H:i'),
+                'date' => $appointment->appointment_date->format('Y-m-d'),
+                'bookable' => false,
+                'duration_minutes' => $durationMinutes,
+                'status' => $appointment->status,
+                'is_external' => true,
+                'service_title' => $appointment->service->title ?? '',
+                'client_name' => trim(($appointment->client_name ?? '') . ' ' . ($appointment->client_surname ?? '')),
+                'client_email' => $appointment->client_email ?? '',
+                'client_phone' => $appointment->client_phone ?? '',
+            ];
+            if ($request->boolean('as_owner') && Auth::check() && (int) Auth::id() === (int) $professional->id) {
+                $externalExtended['appointment_id'] = $appointment->id;
+            }
+
             $events[] = [
                 'title' => 'Booked',
                 'start' => $startStr,
                 'end' => $endStr,
                 'color' => $externalColor,
-                'extendedProps' => [
-                    'time' => $appointment->appointment_time->format('H:i'),
-                    'date' => $appointment->appointment_date->format('Y-m-d'),
-                    'bookable' => false,
-                    'duration_minutes' => $durationMinutes,
-                    'status' => $appointment->status,
-                    'is_external' => true,
-                    'service_title' => $appointment->service->title ?? '',
-                    'client_name' => trim(($appointment->client_name ?? '') . ' ' . ($appointment->client_surname ?? '')),
-                    'client_email' => $appointment->client_email ?? '',
-                    'client_phone' => $appointment->client_phone ?? '',
-                ],
+                'extendedProps' => $externalExtended,
             ];
 
             $existingKeys[$key] = true;

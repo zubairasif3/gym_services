@@ -125,6 +125,7 @@ return [
         'at' => 'at',
         'confirm_booking' => 'Confirm Booking',
         'confirm_appointment' => 'Confirm Appointment',
+        'confirm_pending_appointment_prompt' => 'Confirm this booking? The client will be notified by email and in chat.',
         'service' => 'Service:',
         'date' => 'Date:',
         'time' => 'Time:',

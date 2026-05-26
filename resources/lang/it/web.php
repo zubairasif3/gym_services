@@ -125,6 +125,7 @@ return [
         'at' => 'alle',
         'confirm_booking' => 'Conferma prenotazione',
         'confirm_appointment' => 'Conferma appuntamento',
+        'confirm_pending_appointment_prompt' => 'Confermare questa prenotazione? Il cliente verra notificato via email e in chat.',
         'service' => 'Servizio:',
         'date' => 'Data:',
         'time' => 'Ora:',
