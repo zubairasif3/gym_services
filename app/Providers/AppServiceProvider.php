@@ -9,6 +9,7 @@ use App\Models\Service;
 use App\Observers\ProfileMediaObserver;
 use App\Observers\ServiceObserver;
 use Filament\Http\Responses\Auth\Contracts\LogoutResponse as FilamentLogoutResponseContract;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -29,14 +30,20 @@ class AppServiceProvider extends ServiceProvider
         ProfileMedia::observe(ProfileMediaObserver::class);
         Service::observe(ServiceObserver::class);
 
-       // Retrieve active categories with active gigs
-        $categories = Category::with(['gigs' => function ($query) {
-            $query->where('gigs.is_active', true); // Filter active gigs
-        }, 'subcategories'])
-        ->where('categories.is_active', true) // Filter active categories
-        ->get();
+        // Share active categories with views when the table exists (skip during early boot/migrate).
+        $categories = collect();
+        try {
+            if (Schema::hasTable('categories')) {
+                $categories = Category::with(['gigs' => function ($query) {
+                    $query->where('gigs.is_active', true);
+                }, 'subcategories'])
+                    ->where('categories.is_active', true)
+                    ->get();
+            }
+        } catch (\Throwable $e) {
+            $categories = collect();
+        }
 
-        // If you need this data available globally (e.g., to all views)
-        view()->share('active_categories', $categories); // Share the data across all views
+        view()->share('active_categories', $categories);
     }
 }

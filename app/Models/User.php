@@ -6,6 +6,7 @@ use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -16,7 +17,48 @@ use Filament\Models\Contracts\HasAvatar;
 class User extends Authenticatable implements FilamentUser, HasAvatar, MustVerifyEmail
 {
     /** @use HasFactory<\Database\Factories\UserFactory> */
-    use HasFactory, Notifiable;
+    use HasFactory, Notifiable, SoftDeletes;
+
+    /**
+     * Soft-delete unique key suffix so MySQL unique(email)/unique(username)
+     * stay intact while freeing values for re-registration / restore.
+     */
+    public const SOFT_DELETE_EMAIL_SUFFIX = '__deleted_';
+    public const SOFT_DELETE_USERNAME_SUFFIX = '__deleted_';
+
+    protected static function booted(): void
+    {
+        static::deleting(function (User $user) {
+            if ($user->isForceDeleting()) {
+                return;
+            }
+
+            $email = $user->email;
+            $username = $user->username;
+
+            if (is_string($email) && $email !== '' && ! str_contains($email, self::SOFT_DELETE_EMAIL_SUFFIX)) {
+                $user->email = $email.self::SOFT_DELETE_EMAIL_SUFFIX.$user->id;
+            }
+
+            if (is_string($username) && $username !== '' && ! str_contains($username, self::SOFT_DELETE_USERNAME_SUFFIX)) {
+                $user->username = $username.self::SOFT_DELETE_USERNAME_SUFFIX.$user->id;
+            }
+
+            if ($user->isDirty(['email', 'username'])) {
+                $user->saveQuietly();
+            }
+        });
+
+        static::restoring(function (User $user) {
+            if (is_string($user->email) && str_contains($user->email, self::SOFT_DELETE_EMAIL_SUFFIX.$user->id)) {
+                $user->email = str_replace(self::SOFT_DELETE_EMAIL_SUFFIX.$user->id, '', $user->email);
+            }
+
+            if (is_string($user->username) && str_contains($user->username, self::SOFT_DELETE_USERNAME_SUFFIX.$user->id)) {
+                $user->username = str_replace(self::SOFT_DELETE_USERNAME_SUFFIX.$user->id, '', $user->username);
+            }
+        });
+    }
 
     /**
      * The attributes that are mass assignable.
@@ -29,6 +71,7 @@ class User extends Authenticatable implements FilamentUser, HasAvatar, MustVerif
         'username',
         'business_name',
         'email',
+        'email_verified_at',
         'password',
         'avatar_url',
         'default_payment_method',
@@ -309,8 +352,11 @@ class User extends Authenticatable implements FilamentUser, HasAvatar, MustVerif
 
     public function canAccessPanel(Panel $panel): bool
     {
-        // Only Admin (1) and Professional (3) can access the admin panel
-        // Customer (2) cannot access
+        // Soft-deleted users cannot access Filament; only Admin (1) and Professional (3).
+        if ($this->trashed()) {
+            return false;
+        }
+
         return in_array($this->user_type, [1, 3]);
     }
 

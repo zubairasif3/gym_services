@@ -3,7 +3,6 @@
 namespace App\Filament\Resources;
 
 use App\Filament\Resources\AppointmentResource\Pages;
-use App\Filament\Resources\AppointmentResource\RelationManagers;
 use App\Models\Appointment;
 use Filament\Forms;
 use Filament\Forms\Form;
@@ -12,7 +11,6 @@ use Filament\Tables;
 use Filament\Tables\Columns\TextColumn\TextColumnSize;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Filament\Facades\Filament;
 use Filament\Notifications\Notification;
 use Filament\Support\Enums\ActionSize;
@@ -22,7 +20,7 @@ class AppointmentResource extends Resource
     protected static ?string $model = Appointment::class;
 
     protected static ?string $navigationIcon = 'heroicon-o-calendar-days';
-    
+
     protected static ?int $navigationSort = 2;
 
     public static function getNavigationGroup(): ?string
@@ -47,9 +45,26 @@ class AppointmentResource extends Resource
 
     public static function getEloquentQuery(): Builder
     {
-        // Only show appointments for the logged-in professional
-        return parent::getEloquentQuery()
-            ->where('professional_id', Filament::auth()->id());
+        $query = parent::getEloquentQuery();
+        $user = Filament::auth()->user();
+
+        if (! $user) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        // Admins see all appointments.
+        if ((int) $user->user_type === 1) {
+            return $query;
+        }
+
+        // Professionals: appointments they own as professional_id OR for services they own
+        // (covers legacy rows where professional_id may be null/mismatched).
+        return $query->where(function (Builder $q) use ($user) {
+            $q->where('professional_id', $user->id)
+                ->orWhereHas('service', function (Builder $serviceQuery) use ($user) {
+                    $serviceQuery->where('user_id', $user->id);
+                });
+        });
     }
 
     public static function form(Form $form): Form
@@ -63,7 +78,7 @@ class AppointmentResource extends Resource
                     ->preload()
                     ->columnSpanFull()
                     ->disabled(fn ($record) => $record !== null),
-                    
+
                 Forms\Components\Section::make(__('admin.sections.appointment_details'))
                     ->schema([
                         Forms\Components\DatePicker::make('appointment_date')
@@ -87,7 +102,7 @@ class AppointmentResource extends Resource
                             ->disabled(fn ($record) => $record && $record->status === 'cancelled'),
                     ])
                     ->columns(3),
-                    
+
                 Forms\Components\Section::make(__('admin.sections.client_information'))
                     ->description(fn ($record) => $record?->is_external
                         ? __('admin.messages.external_client_editable')
@@ -121,7 +136,7 @@ class AppointmentResource extends Resource
                             ->disabled(fn ($record) => $record !== null && ! $record->is_external),
                     ])
                     ->columns(2),
-                    
+
                 Forms\Components\Section::make(__('admin.sections.external_appointment_settings'))
                     ->schema([
                         Forms\Components\Toggle::make('is_external')
@@ -130,7 +145,7 @@ class AppointmentResource extends Resource
                             ->disabled(fn ($record) => $record !== null),
                     ])
                     ->columns(2),
-                    
+
                 Forms\Components\Section::make(__('admin.sections.cancellation_details'))
                     ->schema([
                         Forms\Components\Textarea::make('cancellation_reason')
@@ -228,9 +243,11 @@ class AppointmentResource extends Resource
                     ->requiresConfirmation()
                     ->action(function ($record) {
                         $record->update(['status' => 'confirmed']);
-                        $record->client->notify(new \App\Notifications\AppointmentConfirmed($record));
+                        if ($record->client) {
+                            $record->client->notify(new \App\Notifications\AppointmentConfirmed($record));
+                        }
                         app(\App\Services\ChatService::class)->sendAppointmentConfirmationMessage($record);
-                        
+
                         Notification::make()
                             ->title(__('admin.messages.appointment_confirmed'))
                             ->success()
@@ -254,9 +271,14 @@ class AppointmentResource extends Resource
                             'cancelled_at' => now(),
                             'cancellation_reason' => $data['cancellation_reason'] ?? null,
                         ]);
-                        
-                        $record->client->notify(new \App\Notifications\AppointmentCancelledByProfessional($record));
-                        
+
+                        if ($record->client) {
+                            $record->client->notify(new \App\Notifications\AppointmentCancelledByProfessional($record));
+                        }
+
+                        // Keep Filament cancel consistent with calendar/web cancellation (chat message).
+                        app(\App\Services\ChatService::class)->sendAppointmentCancellationMessage($record);
+
                         Notification::make()
                             ->title(__('admin.messages.appointment_cancelled'))
                             ->success()

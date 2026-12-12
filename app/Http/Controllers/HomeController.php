@@ -154,14 +154,16 @@ class HomeController extends Controller
                 return $category;
             });
 
-        // Get subcategories with service count for the carousel
+        // Get subcategories with service count for the carousel (whereHas is MySQL + SQLite safe).
         $subcategories = Subcategory::withCount([
             'services' => function ($query) {
                 $query->where('is_active', true);
             }
         ])
         ->where('is_active', true)
-        ->having('services_count', '>', 0) // Ensure at least 1 active service
+        ->whereHas('services', function ($query) {
+            $query->where('is_active', true);
+        })
         ->get();
 
         // Static fallback images array
@@ -629,7 +631,7 @@ class HomeController extends Controller
             'password' => 'required|string',
         ]);
 
-        // Try to find the user
+        // Soft-deleted users are excluded by SoftDeletes and cannot log in.
         $user = User::where('email', $request->email)->first();
 
         // User found?
@@ -646,13 +648,13 @@ class HomeController extends Controller
 
         // All good - log in user
         Auth::login($user);
+        $request->session()->regenerate();
 
-        // Check if user_type is 2
+        // Check if user_type is 2 (customer) — preserve url.intended (e.g. booking calendar).
         if ($user->user_type != 2) {
             return redirect()->intended('/admin');
         }
 
-        // Redirect to dashboard or home
         return redirect()->intended(route('web.index'))->with('success', 'Login successful!');
     }
 

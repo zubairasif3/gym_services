@@ -15,7 +15,6 @@ use App\Notifications\AppointmentConfirmed;
 use App\Notifications\AppointmentCancelledByProfessional;
 use App\Notifications\AppointmentCancelledByClient;
 use App\Services\ChatService;
-use App\Services\CancellationTrackingService;
 use Illuminate\Support\Facades\DB;
 
 class ChatSidebar extends Component
@@ -429,15 +428,14 @@ class ChatSidebar extends Component
         }
         try {
             $chatService = app(ChatService::class);
-            $trackingService = app(CancellationTrackingService::class);
-            DB::transaction(function () use ($appointment, $chatService, $trackingService) {
+            DB::transaction(function () use ($appointment, $chatService) {
+                // Withdrawing a pending request must NOT count as a confirmed-cancellation strike.
                 $appointment->update([
                     'status' => 'cancelled',
                     'cancelled_by' => 'client',
                     'cancelled_at' => now(),
                     'cancellation_reason' => 'Withdrawn by client from chat',
                 ]);
-                $trackingService->trackCancellation($appointment->client_id);
                 $appointment->professional->notify(new AppointmentCancelledByClient($appointment));
                 $chatService->sendAppointmentCancellationMessage($appointment);
             });

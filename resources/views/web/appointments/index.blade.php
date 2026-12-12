@@ -358,7 +358,12 @@
                                                         </button>
                                                     </div>
                                                 @elseif(!$isCancelled && $appointment->status === 'confirmed')
-                                                    <p class="small text-muted mb-0 mt-2">{{ __('web.appointments.cancel_24h') }}</p>
+                                                    <div class="appt-info-notice appt-info-notice--warning mt-2 mb-0 py-2 px-3">
+                                                        <span class="appt-info-notice__icon" aria-hidden="true" style="width:1.5rem;height:1.5rem;font-size:0.85rem;"><i class="fas fa-clock"></i></span>
+                                                        <div class="appt-info-notice__text small mb-0">
+                                                            {{ __('web.appointments.cancel_within_24h_note') }}
+                                                        </div>
+                                                    </div>
                                                 @endif
                                             </div>
                                         </div>

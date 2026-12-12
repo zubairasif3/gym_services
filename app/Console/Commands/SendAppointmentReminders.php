@@ -6,7 +6,7 @@ use App\Models\Appointment;
 use App\Models\AppointmentReminder;
 use App\Notifications\AppointmentReminder as AppointmentReminderNotification;
 use Illuminate\Console\Command;
-use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
 
 class SendAppointmentReminders extends Command
 {
@@ -31,16 +31,15 @@ class SendAppointmentReminders extends Command
     {
         $this->info('Checking for appointments that need reminders...');
 
-        // Get appointments that are 24 hours away (within 23-25 hour window)
+        // Get appointments that are 24 hours away (within 23-25 hour window) — Europe/Rome via app timezone.
         $now = now();
         $targetStart = $now->copy()->addHours(23);
         $targetEnd = $now->copy()->addHours(25);
 
         $appointments = Appointment::confirmed()
-            ->whereBetween('appointment_date', [
-                $targetStart->toDateString(),
-                $targetEnd->toDateString()
-            ])
+            ->whereNull('reminder_sent_at')
+            ->whereDate('appointment_date', '>=', $targetStart->toDateString())
+            ->whereDate('appointment_date', '<=', $targetEnd->toDateString())
             ->get()
             ->filter(function ($appointment) {
                 return $appointment->shouldSendReminder();
@@ -49,56 +48,44 @@ class SendAppointmentReminders extends Command
         $sentCount = 0;
 
         foreach ($appointments as $appointment) {
-            // Check if reminder was already sent
-            $emailSent = AppointmentReminder::wasSent($appointment->id, 'email');
-            $notificationSent = AppointmentReminder::wasSent($appointment->id, 'notification');
+            // Idempotent: skip if reminder_sent_at already set or email reminder row exists.
+            if ($appointment->reminder_sent_at || AppointmentReminder::wasSent($appointment->id, 'email')) {
+                continue;
+            }
 
-            // Send email reminder if not sent
-            if (!$emailSent) {
-                try {
-                    // Notify both customer and professional
-                    if ($appointment->client) {
-                        $appointment->client->notify(new AppointmentReminderNotification($appointment));
+            try {
+                DB::transaction(function () use ($appointment) {
+                    // Re-check under lock to prevent duplicate sends from concurrent cron runs.
+                    $locked = Appointment::where('id', $appointment->id)->lockForUpdate()->first();
+                    if (! $locked || $locked->reminder_sent_at || AppointmentReminder::wasSent($locked->id, 'email')) {
+                        return;
                     }
-                    if ($appointment->professional) {
-                        $appointment->professional->notify(new AppointmentReminderNotification($appointment));
+
+                    if ($locked->client) {
+                        $locked->client->notify(new AppointmentReminderNotification($locked));
                     }
+                    if ($locked->professional) {
+                        $locked->professional->notify(new AppointmentReminderNotification($locked));
+                    }
+
                     AppointmentReminder::create([
-                        'appointment_id' => $appointment->id,
+                        'appointment_id' => $locked->id,
                         'reminder_type' => 'email',
                         'sent_at' => now(),
                     ]);
-                    $this->info("Email reminder sent for appointment ID: {$appointment->id}");
-                } catch (\Exception $e) {
-                    $this->error("Failed to send email reminder for appointment ID: {$appointment->id} - " . $e->getMessage());
-                }
-            }
 
-            // Send in-app notification if not sent
-            if (!$notificationSent) {
-                try {
-                    // Notify both customer and professional
-                    if ($appointment->client) {
-                        $appointment->client->notify(new AppointmentReminderNotification($appointment));
-                    }
-                    if ($appointment->professional) {
-                        $appointment->professional->notify(new AppointmentReminderNotification($appointment));
-                    }
-                    AppointmentReminder::create([
-                        'appointment_id' => $appointment->id,
-                        'reminder_type' => 'notification',
-                        'sent_at' => now(),
-                    ]);
-                    $this->info("In-app notification sent for appointment ID: {$appointment->id}");
-                } catch (\Exception $e) {
-                    $this->error("Failed to send notification for appointment ID: {$appointment->id} - " . $e->getMessage());
-                }
-            }
+                    $locked->update(['reminder_sent_at' => now()]);
+                });
 
-            $sentCount++;
+                $this->info("Reminder sent for appointment ID: {$appointment->id}");
+                $sentCount++;
+            } catch (\Exception $e) {
+                $this->error("Failed to send reminder for appointment ID: {$appointment->id} - ".$e->getMessage());
+            }
         }
 
         $this->info("Processed {$sentCount} appointment(s).");
+
         return Command::SUCCESS;
     }
 }

@@ -38,10 +38,10 @@ class AppointmentController extends Controller
     {
         $professional = User::where('username', $username)
             ->where('user_type', 3)
-            ->with(['services' => function($query) {
+            ->with(['services' => function ($query) {
                 $query->where('is_active', true);
             }])
-            ->firstOrFail();
+            ->firstOrFail(); // Soft-deleted professionals are excluded by SoftDeletes → 404
 
         // Allow clients to book, or the professional owner to manage their calendar
         if (Auth::check() && Auth::user()->user_type !== 2 && Auth::id() != $professional->id) {
@@ -100,13 +100,18 @@ class AppointmentController extends Controller
 
         $request->validate([
             'service_id' => 'required|exists:services,id',
-            'appointment_date' => 'required|date|after:today',
+            // Same-day future slots allowed; past times rejected below via datetime check (Europe/Rome).
+            'appointment_date' => 'required|date|after_or_equal:today',
             'appointment_time' => 'required|date_format:H:i',
             'duration_minutes' => 'nullable|in:30,60',
         ]);
 
         $service = Service::findOrFail($request->service_id);
         $professional = $service->user;
+
+        if (! $professional || $professional->trashed() || (int) $professional->user_type !== 3) {
+            return response()->json(['error' => __('web.booking.professional_not_found')], 404);
+        }
 
         // Use logged-in user credentials
         $user = Auth::user();
@@ -120,7 +125,7 @@ class AppointmentController extends Controller
             return response()->json(['error' => __('web.booking.dob_required_booking')], 422);
         }
 
-        // Reject past appointments
+        // Reject past appointments (timezone = Europe/Rome via config/app.php)
         $appointmentDateTime = Carbon::parse($request->appointment_date . ' ' . $request->appointment_time);
         if ($appointmentDateTime->lte(now())) {
             return response()->json(['error' => __('web.booking.invalid_selection_text')], 422);
@@ -137,62 +142,101 @@ class AppointmentController extends Controller
         }
 
         $durationMinutes = (int) ($request->duration_minutes ?? 30);
-
-        // Check if time slot is available (must be covered by at least one ServiceAvailability)
-        $slotStart = $request->appointment_time;
-        $slotEndCarbon = Carbon::createFromFormat('H:i', $slotStart)->addMinutes($durationMinutes);
-        $slotEnd = $slotEndCarbon->format('H:i:s');
-        $isAvailable = ServiceAvailability::where('service_id', $service->id)
-            ->where('availability_date', $request->appointment_date)
-            ->where('is_active', true)
-            ->where('start_time', '<=', $slotStart)
-            ->where('end_time', '>=', $slotEnd)
-            ->exists();
-
-        if (!$isAvailable) {
-            return response()->json(['error' => __('web.booking.slot_not_available')], 422);
-        }
-
-        // Check if slot overlaps any existing appointment (consider duration)
         $dateStr = $request->appointment_date;
+        $slotStart = $request->appointment_time;
         $slotStartCarbon = Carbon::createFromFormat('H:i', $slotStart);
         $ourStartM = (int) $slotStartCarbon->format('H') * 60 + (int) $slotStartCarbon->format('i');
         $ourEndM = $ourStartM + $durationMinutes;
-        $overlaps = Appointment::where('service_id', $service->id)
-            ->where('appointment_date', $dateStr)
-            ->whereIn('status', ['pending', 'confirmed'])
-            ->get()
-            ->contains(function ($apt) use ($ourStartM, $ourEndM) {
-                $dur = (int) ($apt->duration_minutes ?? 30);
-                $exStartM = (int) $apt->appointment_time->format('H') * 60 + (int) $apt->appointment_time->format('i');
-                $exEndM = $exStartM + $dur;
-                return $exStartM < $ourEndM && $exEndM > $ourStartM;
-            });
-
-        if ($overlaps) {
-            return response()->json(['error' => __('web.booking.slot_already_booked')], 422);
+        $slotEndForCoverage = sprintf('%02d:%02d:00', intdiv($ourEndM, 60) % 24, $ourEndM % 60);
+        if ($ourEndM >= 24 * 60) {
+            $slotEndForCoverage = '23:59:59';
         }
 
-        DB::beginTransaction();
         try {
-            $appointment = Appointment::create([
-                'service_id' => $service->id,
-                'client_id' => Auth::id(),
-                'professional_id' => $professional->id,
-                'appointment_date' => $request->appointment_date,
-                'appointment_time' => $request->appointment_time,
-                'duration_minutes' => $durationMinutes,
-                'status' => 'pending',
-                'client_name' => $clientName,
-                'client_surname' => $clientSurname,
-                'client_email' => $clientEmail,
-                'client_phone' => $clientPhone,
-                'client_date_of_birth' => $clientDateOfBirth,
-            ]);
+            $appointment = DB::transaction(function () use (
+                $service,
+                $professional,
+                $user,
+                $clientName,
+                $clientSurname,
+                $clientEmail,
+                $clientPhone,
+                $clientDateOfBirth,
+                $dateStr,
+                $slotStart,
+                $slotEndForCoverage,
+                $ourStartM,
+                $ourEndM,
+                $durationMinutes,
+                $request
+            ) {
+                // Lock availability rows covering this service/date to serialize concurrent bookings.
+                $availabilityRows = ServiceAvailability::where('service_id', $service->id)
+                    ->whereDate('availability_date', $dateStr)
+                    ->where('is_active', true)
+                    ->lockForUpdate()
+                    ->get();
 
-            DB::commit();
+                $isAvailable = $availabilityRows->contains(function ($availability) use ($slotStart, $slotEndForCoverage, $ourStartM, $ourEndM) {
+                    $avStartM = (int) $availability->start_time->format('H') * 60 + (int) $availability->start_time->format('i');
+                    $avEndM = (int) $availability->end_time->format('H') * 60 + (int) $availability->end_time->format('i');
+                    // Treat near-hour end (e.g. 23:59 with 60-min preferred duration) as covering full slot.
+                    $pref = (int) ($availability->slot_duration_minutes ?? 0);
+                    if ($pref >= ($ourEndM - $ourStartM) && $avStartM <= $ourStartM && ($avEndM + 1) >= $ourEndM) {
+                        return true;
+                    }
+
+                    return $avStartM <= $ourStartM && $avEndM >= $ourEndM;
+                });
+
+                if (! $isAvailable) {
+                    // Fallback string compare for standard cases
+                    $isAvailable = $availabilityRows->contains(function ($availability) use ($slotStart, $slotEndForCoverage) {
+                        return $availability->start_time->format('H:i:s') <= (strlen($slotStart) === 5 ? $slotStart.':00' : $slotStart)
+                            && $availability->end_time->format('H:i:s') >= $slotEndForCoverage;
+                    });
+                }
+
+                if (! $isAvailable) {
+                    throw new \RuntimeException('slot_not_available');
+                }
+
+                // Lock active appointments for this professional on this date (cross-service).
+                $existing = Appointment::where('professional_id', $professional->id)
+                    ->whereDate('appointment_date', $dateStr)
+                    ->whereIn('status', ['pending', 'confirmed'])
+                    ->lockForUpdate()
+                    ->get();
+
+                if (Appointment::professionalHasOverlap($professional->id, $dateStr, $ourStartM, $ourEndM, null, $existing)) {
+                    throw new \RuntimeException('slot_already_booked');
+                }
+
+                return Appointment::create([
+                    'service_id' => $service->id,
+                    'client_id' => Auth::id(),
+                    'professional_id' => $professional->id,
+                    'appointment_date' => $request->appointment_date,
+                    'appointment_time' => $request->appointment_time,
+                    'duration_minutes' => $durationMinutes,
+                    'status' => 'pending',
+                    'client_name' => $clientName,
+                    'client_surname' => $clientSurname,
+                    'client_email' => $clientEmail,
+                    'client_phone' => $clientPhone,
+                    'client_date_of_birth' => $clientDateOfBirth,
+                ]);
+            });
+        } catch (\RuntimeException $e) {
+            if ($e->getMessage() === 'slot_not_available') {
+                return response()->json(['error' => __('web.booking.slot_not_available')], 422);
+            }
+            if ($e->getMessage() === 'slot_already_booked') {
+                return response()->json(['error' => __('web.booking.slot_already_booked')], 422);
+            }
+            Log::error('Appointment store: create failed', ['exception' => $e->getMessage(), 'trace' => $e->getTraceAsString()]);
+            return response()->json(['error' => __('web.booking.store_appointment_failed')], 500);
         } catch (\Exception $e) {
-            DB::rollBack();
             Log::error('Appointment store: create failed', ['exception' => $e->getMessage(), 'trace' => $e->getTraceAsString()]);
             return response()->json(['error' => __('web.booking.store_appointment_failed')], 500);
         }
@@ -383,19 +427,14 @@ class AppointmentController extends Controller
             $ourStartM = (int) $slotStartCarbon->format('H') * 60 + (int) $slotStartCarbon->format('i');
             $ourEndM = $ourStartM + $durationMinutes;
 
-            // Prevent overlap with existing pending/confirmed appointments for this service/date
-            $overlaps = Appointment::where('service_id', $service->id)
-                ->where('appointment_date', $dateStr)
+            // Cross-service: professional cannot be double-booked on any service
+            $existing = Appointment::where('professional_id', Auth::id())
+                ->whereDate('appointment_date', $dateStr)
                 ->whereIn('status', ['pending', 'confirmed'])
-                ->get()
-                ->contains(function ($apt) use ($ourStartM, $ourEndM) {
-                    $dur = (int) ($apt->duration_minutes ?? 30);
-                    $exStartM = (int) $apt->appointment_time->format('H') * 60 + (int) $apt->appointment_time->format('i');
-                    $exEndM = $exStartM + $dur;
-                    return $exStartM < $ourEndM && $exEndM > $ourStartM;
-                });
+                ->lockForUpdate()
+                ->get();
 
-            if ($overlaps) {
+            if (Appointment::professionalHasOverlap(Auth::id(), $dateStr, $ourStartM, $ourEndM, null, $existing)) {
                 return response()->json(['error' => __('web.booking.slot_already_booked')], 422);
             }
 
@@ -449,7 +488,8 @@ class AppointmentController extends Controller
 
         // Get appointments
         $appointmentsQuery = Appointment::where('professional_id', $professionalId)
-            ->whereBetween('appointment_date', [$start->toDateString(), $end->toDateString()]);
+            ->whereDate('appointment_date', '>=', $start->toDateString())
+            ->whereDate('appointment_date', '<=', $end->toDateString());
 
         if ($request->service_id) {
             $appointmentsQuery->where('service_id', $request->service_id);
@@ -495,7 +535,8 @@ class AppointmentController extends Controller
             $q->where('user_id', $professionalId);
         })
             ->where('is_active', true)
-            ->whereBetween('availability_date', [$start->toDateString(), $end->toDateString()]);
+            ->whereDate('availability_date', '>=', $start->toDateString())
+            ->whereDate('availability_date', '<=', $end->toDateString());
 
         if ($request->service_id) {
             $availabilitiesQuery->where('service_id', $request->service_id);
@@ -535,30 +576,65 @@ class AppointmentController extends Controller
         $dateStr = $date->toDateString();
 
         $availabilities = ServiceAvailability::where('service_id', $service->id)
-            ->where('availability_date', $dateStr)
+            ->whereDate('availability_date', $dateStr)
             ->where('is_active', true)
             ->orderBy('start_time')
             ->get();
 
+        $appointmentsForDate = Appointment::where('professional_id', $service->user_id)
+            ->whereDate('appointment_date', $dateStr)
+            ->whereIn('status', ['pending', 'confirmed'])
+            ->get();
+
         $slots = [];
+        $now = now();
         foreach ($availabilities as $availability) {
             $start = Carbon::parse($dateStr . ' ' . $availability->start_time->format('H:i:s'));
             $end = Carbon::parse($dateStr . ' ' . $availability->end_time->format('H:i:s'));
+            $step = (int) ($availability->slot_duration_minutes ?? 60);
+            if ($step < 30) {
+                $step = 30;
+            }
+            // Prefer stepping by actual slot length; for long windows still offer 30/60 bookable starts.
+            $step = in_array($step, [30, 60], true) ? $step : (($step >= 60) ? 60 : 30);
             $current = $start->copy();
-            while ($current->copy()->addMinutes(60)->lte($end)) {
+            while ($current->lt($end)) {
+                $remaining = $current->diffInMinutes($end);
+                // Honor preferred duration; if availability claims 60 but clock span is 59 (23:00–23:59), treat as 60.
+                $pref = (int) ($availability->slot_duration_minutes ?? $step);
+                $slotLen = $pref >= 60 && $remaining >= 59 ? 60 : (($remaining >= 60) ? 60 : 30);
+                if ($remaining < 30 && ! ($pref >= 30 && $remaining >= 29)) {
+                    break;
+                }
+                if ($slotLen > $remaining && $pref >= $slotLen && $remaining >= ($slotLen - 1)) {
+                    // allow near-full hour at end of day
+                } elseif ($slotLen > $remaining) {
+                    $slotLen = 30;
+                    if ($remaining < 30) {
+                        break;
+                    }
+                }
+
                 $slotTime = $current->format('H:i');
-                $isBooked = Appointment::where('service_id', $service->id)
-                    ->where('appointment_date', $dateStr)
-                    ->where('appointment_time', $slotTime)
-                    ->whereIn('status', ['pending', 'confirmed'])
-                    ->exists();
-                if (!$isBooked) {
+                $startM = (int) $current->format('H') * 60 + (int) $current->format('i');
+                $endM = $startM + $slotLen;
+                $overlaps = Appointment::professionalHasOverlap(
+                    (int) $service->user_id,
+                    $dateStr,
+                    $startM,
+                    $endM,
+                    null,
+                    $appointmentsForDate
+                );
+                $slotDateTime = $current->copy();
+                if (! $overlaps && $slotDateTime->gt($now)) {
                     $slots[] = [
                         'time' => $slotTime,
-                        'display' => $current->format('h:i A'),
+                        'display' => $current->format('h:i A').($slotLen === 60 ? ' (1 hour)' : ''),
+                        'duration_minutes' => $slotLen,
                     ];
                 }
-                $current->addMinutes(60);
+                $current->addMinutes($slotLen >= 60 ? 60 : 30);
             }
         }
 
@@ -566,8 +642,12 @@ class AppointmentController extends Controller
     }
 
     /**
-     * Public calendar data for client booking: only available (cyan) slots.
-     * No appointments (red/green) exposed.
+     * Public calendar data for booking UI.
+     *
+     * Privacy:
+     * - Professional (as_owner): all Available / Waiting / Booked for their services
+     * - Logged-in customer: Available + their own Waiting/Booked only
+     * - Guests / other customers: Available only (no other customers' occupancy)
      */
     public function publicCalendarData(Request $request, string $username)
     {
@@ -597,186 +677,234 @@ class AppointmentController extends Controller
 
         $start = Carbon::parse($request->start)->startOfDay();
         $end = Carbon::parse($request->end);
+        $rangeStart = $start->toDateString();
+        $rangeEnd = $end->copy()->subDay()->toDateString();
+
+        $isOwner = $request->boolean('as_owner')
+            && Auth::check()
+            && (int) Auth::id() === (int) $professional->id;
+        $viewerId = Auth::check() ? (int) Auth::id() : null;
 
         $availabilities = ServiceAvailability::where('service_id', $service->id)
             ->where('is_active', true)
-            ->whereBetween('availability_date', [$start->toDateString(), $end->copy()->subDay()->toDateString()])
+            ->whereDate('availability_date', '>=', $rangeStart)
+            ->whereDate('availability_date', '<=', $rangeEnd)
             ->orderBy('availability_date')
             ->orderBy('start_time')
             ->get();
 
+        // Eager-load appointments once for the whole range (fixes N+1 in availability loop).
+        // Cross-service occupancy for this professional so Available isn't shown over other-service bookings.
+        $appointmentsByDate = Appointment::where('professional_id', $professional->id)
+            ->whereDate('appointment_date', '>=', $rangeStart)
+            ->whereDate('appointment_date', '<=', $rangeEnd)
+            ->whereIn('status', ['pending', 'confirmed'])
+            ->with('service')
+            ->get()
+            ->groupBy(fn ($apt) => $apt->appointment_date->format('Y-m-d'));
+
+        $now = now();
         $events = [];
+
         foreach ($availabilities as $availability) {
             $dateStr = $availability->availability_date->format('Y-m-d');
             $slotStart = Carbon::parse($dateStr . ' ' . $availability->start_time->format('H:i:s'));
             $slotEnd = Carbon::parse($dateStr . ' ' . $availability->end_time->format('H:i:s'));
-            $availabilityDurationM = $slotStart->diffInMinutes($slotEnd);
+            $clockDurationM = $slotStart->diffInMinutes($slotEnd);
+            $slotDurationPref = (int) ($availability->slot_duration_minutes ?? 60);
+            // Prefer declared duration so 23:00–23:59 with pref=60 still renders as 1h (no ghost 23:30).
+            $availabilityDurationM = max($clockDurationM, $slotDurationPref >= 60 ? 60 : $clockDurationM);
 
-            $appointmentsForDate = Appointment::where('service_id', $service->id)
-                ->where('appointment_date', $dateStr)
-                ->whereIn('status', ['pending', 'confirmed'])
-                ->get();
+            $appointmentsForDate = $appointmentsByDate->get($dateStr, collect());
+
+            $overlapsSegment = function ($segStart, $segEnd) use ($appointmentsForDate) {
+                $segStartM = (int) $segStart->format('H') * 60 + (int) $segStart->format('i');
+                $segEndM = (int) $segEnd->format('H') * 60 + (int) $segEnd->format('i');
+                foreach ($appointmentsForDate as $apt) {
+                    $dur = (int) ($apt->duration_minutes ?? 30);
+                    $aptStartM = (int) $apt->appointment_time->format('H') * 60 + (int) $apt->appointment_time->format('i');
+                    $aptEndM = $aptStartM + $dur;
+                    if (Appointment::rangesOverlap($segStartM, $segEndM, $aptStartM, $aptEndM)) {
+                        return $apt;
+                    }
+                }
+                return null;
+            };
 
             $current = $slotStart->copy();
             while ($current->lt($slotEnd)) {
                 $segmentEnd30 = $current->copy()->addMinutes(30);
                 $segmentEnd60 = $current->copy()->addMinutes(60);
                 $slotTime = $current->format('H:i');
-
-                $overlapsSegment = function ($segStart, $segEnd) use ($appointmentsForDate) {
-                    $segStartM = (int) $segStart->format('H') * 60 + (int) $segStart->format('i');
-                    $segEndM = (int) $segEnd->format('H') * 60 + (int) $segEnd->format('i');
-                    foreach ($appointmentsForDate as $apt) {
-                        $dur = (int) ($apt->duration_minutes ?? 30);
-                        $aptStartM = (int) $apt->appointment_time->format('H') * 60 + (int) $apt->appointment_time->format('i');
-                        $aptEndM = $aptStartM + $dur;
-                        if ($aptStartM < $segEndM && $aptEndM > $segStartM) {
-                            return $apt;
-                        }
-                    }
-                    return null;
-                };
+                $remaining = $current->diffInMinutes($slotEnd);
+                $treatAsFullHour = $slotDurationPref >= 60 && ($remaining >= 59 || $segmentEnd60->lte($slotEnd));
 
                 $appointment = $overlapsSegment($current->copy(), $segmentEnd30->copy());
-                $slotDurationPref = (int) ($availability->slot_duration_minutes ?? 60);
-                $fullHourFree = $slotDurationPref === 60 && $availabilityDurationM >= 60 && $segmentEnd60->lte($slotEnd) && ! $appointment && ! $overlapsSegment($segmentEnd30->copy(), $segmentEnd60->copy());
+                if (! $appointment && $treatAsFullHour) {
+                    $appointment = $overlapsSegment($current->copy(), $segmentEnd60->copy());
+                }
+
+                $fullHourFree = $treatAsFullHour
+                    && ! $overlapsSegment($current->copy(), $segmentEnd60->copy());
 
                 if ($appointment) {
+                    // Only expose Waiting/Booked for the owning professional or the booking customer.
+                    $isOwnBooking = $viewerId && (int) $appointment->client_id === $viewerId;
+                    $sameService = (int) $appointment->service_id === (int) $service->id;
+
                     $appointmentDuration = (int) ($appointment->duration_minutes ?? 30);
                     $appointmentStart = Carbon::parse($appointment->appointment_date->format('Y-m-d') . ' ' . $appointment->appointment_time->format('H:i:s'));
                     $appointmentEnd = $appointmentStart->copy()->addMinutes($appointmentDuration);
-                    $title = $appointment->status === 'pending' ? 'Waiting' : 'Booked';
-                    $color = $appointment->status === 'pending' ? '#dc3545' : '#28a745';
-                    $extendedProps = [
-                        'time' => $appointment->appointment_time->format('H:i'),
-                        'date' => $appointment->appointment_date->format('Y-m-d'),
-                        'bookable' => false,
-                        'duration_minutes' => $appointmentDuration,
-                        'status' => $appointment->status,
-                    ];
 
-                    if ($request->boolean('as_owner') && Auth::check() && (int) Auth::id() === (int) $professional->id) {
-                        $extendedProps['service_title'] = $appointment->service->title ?? '';
-                        $extendedProps['client_name'] = trim(($appointment->client_name ?? '') . ' ' . ($appointment->client_surname ?? ''));
-                        $extendedProps['client_email'] = $appointment->client_email ?? '';
-                        $extendedProps['client_phone'] = $appointment->client_phone ?? '';
-                        $extendedProps['appointment_id'] = $appointment->id;
+                    if ($sameService && ($isOwner || $isOwnBooking)) {
+                        $title = $appointment->status === 'pending' ? 'Waiting' : 'Booked';
+                        $color = $appointment->status === 'pending' ? '#dc3545' : '#28a745';
+                        $extendedProps = [
+                            'time' => $appointment->appointment_time->format('H:i'),
+                            'date' => $appointment->appointment_date->format('Y-m-d'),
+                            'bookable' => false,
+                            'duration_minutes' => $appointmentDuration,
+                            'status' => $appointment->status,
+                        ];
+
+                        if ($isOwner) {
+                            $extendedProps['service_title'] = $appointment->service->title ?? '';
+                            $extendedProps['client_name'] = trim(($appointment->client_name ?? '') . ' ' . ($appointment->client_surname ?? ''));
+                            $extendedProps['client_email'] = $appointment->client_email ?? '';
+                            $extendedProps['client_phone'] = $appointment->client_phone ?? '';
+                            $extendedProps['appointment_id'] = $appointment->id;
+                        }
+
+                        $events[] = [
+                            'title' => $title,
+                            'start' => $dateStr . 'T' . $appointmentStart->format('H:i:s'),
+                            'end' => $dateStr . 'T' . $appointmentEnd->format('H:i:s'),
+                            'color' => $color,
+                            'extendedProps' => $extendedProps,
+                        ];
                     }
 
-                    $events[] = [
-                        'title' => $title,
-                        'start' => $dateStr . 'T' . $appointmentStart->format('H:i:s'),
-                        'end' => $dateStr . 'T' . $appointmentEnd->format('H:i:s'),
-                        'color' => $color,
-                        'extendedProps' => $extendedProps,
-                    ];
-
-                    $current = $appointmentEnd->greaterThan($current) ? $appointmentEnd : $current->copy()->addMinutes(30);
+                    // Always advance past occupied time so Available is not shown on top.
+                    $current = $appointmentEnd->greaterThan($current) ? $appointmentEnd->copy() : $current->copy()->addMinutes(30);
                     continue;
                 }
 
-                /* Respect slot_duration_minutes: 30 = always 30-min events; 60 = 1h when full hour free */
+                /* Past hours today are not bookable — hide for customers; owners still see structure via +. */
+                $slotIsPast = $current->lte($now);
+                if ($slotIsPast && ! $isOwner) {
+                    $current->addMinutes($fullHourFree ? 60 : 30);
+                    continue;
+                }
+
                 if ($fullHourFree) {
+                    $endDisplay = $segmentEnd60->copy();
+                    if ($endDisplay->gt($slotEnd) && $slotDurationPref >= 60) {
+                        $endDisplay = $slotEnd->copy()->addMinute(); // display full hour for 23:59 edges
+                        if ($endDisplay->format('H:i') === '00:00') {
+                            $endDisplay = Carbon::parse($dateStr . ' 23:59:59');
+                        }
+                    }
                     $events[] = [
                         'title' => 'Available (1h)',
                         'start' => $dateStr . 'T' . $current->format('H:i:s'),
-                        'end' => $dateStr . 'T' . $segmentEnd60->format('H:i:s'),
+                        'end' => $dateStr . 'T' . ($segmentEnd60->lte($slotEnd) ? $segmentEnd60->format('H:i:s') : $slotEnd->format('H:i:s')),
                         'color' => '#00b3f1',
                         'extendedProps' => [
                             'availability_id' => $availability->id,
                             'time' => $slotTime,
                             'date' => $dateStr,
-                            'bookable' => true,
+                            'bookable' => ! $slotIsPast,
                             'duration_minutes' => 60,
                         ],
                     ];
                     $current->addMinutes(60);
                     continue;
                 }
-                $segmentEnd = $segmentEnd30->copy();
 
-                $title = 'Available';
-                $color = '#00b3f1';
-                $bookable = true;
-                $extendedProps = [
-                    'availability_id' => $availability->id,
-                    'time' => $slotTime,
-                    'date' => $dateStr,
-                    'bookable' => $bookable,
-                    'duration_minutes' => 30,
-                ];
+                if ($remaining < 30 && ! ($slotDurationPref >= 30 && $remaining >= 29)) {
+                    break;
+                }
 
+                $segmentEnd = $segmentEnd30->lte($slotEnd) ? $segmentEnd30->copy() : $slotEnd->copy();
                 $events[] = [
-                    'title' => $title,
+                    'title' => 'Available',
                     'start' => $dateStr . 'T' . $current->format('H:i:s'),
                     'end' => $dateStr . 'T' . $segmentEnd->format('H:i:s'),
-                    'color' => $color,
-                    'extendedProps' => $extendedProps,
+                    'color' => '#00b3f1',
+                    'extendedProps' => [
+                        'availability_id' => $availability->id,
+                        'time' => $slotTime,
+                        'date' => $dateStr,
+                        'bookable' => ! $slotIsPast,
+                        'duration_minutes' => 30,
+                    ],
                 ];
 
                 $current->addMinutes(30);
             }
         }
 
-        // Ensure external appointments are always visible on calendar,
-        // even when they are outside availability windows.
-        $externalAppointments = Appointment::where('service_id', $service->id)
-            ->whereBetween('appointment_date', [$start->toDateString(), $end->copy()->subDay()->toDateString()])
-            ->where('is_external', true)
-            ->whereIn('status', ['pending', 'confirmed'])
-            ->get();
+        // External appointments: visible to owner; never leak to other customers/guests.
+        if ($isOwner) {
+            $externalAppointments = Appointment::where('service_id', $service->id)
+                ->whereDate('appointment_date', '>=', $rangeStart)
+                ->whereDate('appointment_date', '<=', $rangeEnd)
+                ->where('is_external', true)
+                ->whereIn('status', ['pending', 'confirmed'])
+                ->get();
 
-        $existingKeys = [];
-        foreach ($events as $ev) {
-            $existingKeys[$ev['start'] . '|' . $ev['end']] = true;
-        }
-
-        foreach ($externalAppointments as $appointment) {
-            $durationMinutes = (int) ($appointment->duration_minutes ?? 30);
-            $startCarbon = Carbon::parse($appointment->appointment_date->format('Y-m-d') . ' ' . $appointment->appointment_time->format('H:i:s'));
-            $startStr = $startCarbon->format('Y-m-d\TH:i:s');
-            $endStr = $startCarbon->copy()->addMinutes($durationMinutes)->format('Y-m-d\TH:i:s');
-            $key = $startStr . '|' . $endStr;
-
-            if (isset($existingKeys[$key])) {
-                continue;
+            $existingKeys = [];
+            foreach ($events as $ev) {
+                $existingKeys[$ev['start'] . '|' . $ev['end']] = true;
             }
 
-            $externalColor = match($appointment->status) {
-                'pending' => '#dc3545',
-                'confirmed' => '#28a745',
-                'cancelled' => '#6c757d',
-                default => ($appointment->external_color ?? '#0ea5e9'),
-            };
+            foreach ($externalAppointments as $appointment) {
+                $durationMinutes = (int) ($appointment->duration_minutes ?? 30);
+                $startCarbon = Carbon::parse($appointment->appointment_date->format('Y-m-d') . ' ' . $appointment->appointment_time->format('H:i:s'));
+                $startStr = $startCarbon->format('Y-m-d\TH:i:s');
+                $endStr = $startCarbon->copy()->addMinutes($durationMinutes)->format('Y-m-d\TH:i:s');
+                $key = $startStr . '|' . $endStr;
 
-            $externalExtended = [
-                'time' => $appointment->appointment_time->format('H:i'),
-                'date' => $appointment->appointment_date->format('Y-m-d'),
-                'bookable' => false,
-                'duration_minutes' => $durationMinutes,
-                'status' => $appointment->status,
-                'is_external' => true,
-                'service_title' => $appointment->service->title ?? '',
-                'client_name' => trim(($appointment->client_name ?? '') . ' ' . ($appointment->client_surname ?? '')),
-                'client_email' => $appointment->client_email ?? '',
-                'client_phone' => $appointment->client_phone ?? '',
-            ];
-            if ($request->boolean('as_owner') && Auth::check() && (int) Auth::id() === (int) $professional->id) {
-                $externalExtended['appointment_id'] = $appointment->id;
+                if (isset($existingKeys[$key])) {
+                    continue;
+                }
+
+                $externalColor = match ($appointment->status) {
+                    'pending' => '#dc3545',
+                    'confirmed' => '#28a745',
+                    'cancelled' => '#6c757d',
+                    default => ($appointment->external_color ?? '#0ea5e9'),
+                };
+
+                $events[] = [
+                    'title' => 'Booked',
+                    'start' => $startStr,
+                    'end' => $endStr,
+                    'color' => $externalColor,
+                    'extendedProps' => [
+                        'time' => $appointment->appointment_time->format('H:i'),
+                        'date' => $appointment->appointment_date->format('Y-m-d'),
+                        'bookable' => false,
+                        'duration_minutes' => $durationMinutes,
+                        'status' => $appointment->status,
+                        'is_external' => true,
+                        'service_title' => $appointment->service->title ?? '',
+                        'client_name' => trim(($appointment->client_name ?? '') . ' ' . ($appointment->client_surname ?? '')),
+                        'client_email' => $appointment->client_email ?? '',
+                        'client_phone' => $appointment->client_phone ?? '',
+                        'appointment_id' => $appointment->id,
+                    ],
+                ];
+
+                $existingKeys[$key] = true;
             }
-
-            $events[] = [
-                'title' => 'Booked',
-                'start' => $startStr,
-                'end' => $endStr,
-                'color' => $externalColor,
-                'extendedProps' => $externalExtended,
-            ];
-
-            $existingKeys[$key] = true;
         }
 
-        return response()->json(['events' => $events]);
+        return response()->json([
+            'events' => $events,
+            'timezone' => config('app.timezone'),
+            'server_now' => now()->toIso8601String(),
+        ]);
     }
 
     /**
@@ -803,13 +931,13 @@ class AppointmentController extends Controller
         $dateStr = $date->toDateString();
 
         $availabilities = ServiceAvailability::where('service_id', $service->id)
-            ->where('availability_date', $dateStr)
+            ->whereDate('availability_date', $dateStr)
             ->where('is_active', true)
             ->orderBy('start_time')
             ->get();
 
-        $appointmentsForDate = Appointment::where('service_id', $service->id)
-            ->where('appointment_date', $dateStr)
+        $appointmentsForDate = Appointment::where('professional_id', $professional->id)
+            ->whereDate('appointment_date', $dateStr)
             ->whereIn('status', ['pending', 'confirmed'])
             ->get();
 
@@ -818,7 +946,7 @@ class AppointmentController extends Controller
                 $dur = (int) ($apt->duration_minutes ?? 30);
                 $aptStartM = (int) $apt->appointment_time->format('H') * 60 + (int) $apt->appointment_time->format('i');
                 $aptEndM = $aptStartM + $dur;
-                if ($aptStartM < $segEndM && $aptEndM > $segStartM) {
+                if (Appointment::rangesOverlap($segStartM, $segEndM, $aptStartM, $aptEndM)) {
                     return true;
                 }
             }
@@ -826,23 +954,32 @@ class AppointmentController extends Controller
         };
 
         $slots = [];
+        $now = now();
         foreach ($availabilities as $availability) {
             $start = Carbon::parse($dateStr . ' ' . $availability->start_time->format('H:i:s'));
             $end = Carbon::parse($dateStr . ' ' . $availability->end_time->format('H:i:s'));
             $current = $start->copy();
-            $availabilityDurationM = $start->diffInMinutes($end);
+            $clockDurationM = $start->diffInMinutes($end);
             $slotDurationPref = (int) ($availability->slot_duration_minutes ?? 60);
+            $availabilityDurationM = max($clockDurationM, $slotDurationPref >= 60 ? 60 : $clockDurationM);
 
             /* Respect slot_duration_minutes: 30 = only 30-min slots; 60 = 1h when full hour free */
             while ($current->lt($end)) {
+                if ($current->lte($now)) {
+                    $current->addMinutes(30);
+                    continue;
+                }
+
                 $slotTime = $current->format('H:i');
                 $startM = (int) $current->format('H') * 60 + (int) $current->format('i');
                 $end30M = $startM + 30;
                 $end60M = $startM + 60;
+                $remaining = $current->diffInMinutes($end);
 
                 $booked30 = $overlaps($startM, $end30M);
                 $secondHalfFree = ! $overlaps($startM + 30, $end60M);
-                $booked60 = $slotDurationPref === 60 && $availabilityDurationM >= 60 && $current->copy()->addMinutes(60)->lte($end) && ! $overlaps($startM, $end60M);
+                $fullHourOk = $slotDurationPref >= 60 && ($remaining >= 59 || $current->copy()->addMinutes(60)->lte($end));
+                $booked60 = $fullHourOk && ! $overlaps($startM, $end60M);
 
                 if ($booked60) {
                     $slots[] = [
@@ -853,7 +990,7 @@ class AppointmentController extends Controller
                     $current->addMinutes(60);
                     continue;
                 }
-                if (! $booked30) {
+                if (! $booked30 && $remaining >= 30) {
                     $slots[] = [
                         'time' => $slotTime,
                         'display' => $current->format('h:i A'),
@@ -861,12 +998,14 @@ class AppointmentController extends Controller
                     ];
                 }
                 if ($booked30 && $secondHalfFree && $current->copy()->addMinutes(30)->lt($end)) {
-                    $slotTime30 = $current->copy()->addMinutes(30)->format('H:i');
-                    $slots[] = [
-                        'time' => $slotTime30,
-                        'display' => $current->copy()->addMinutes(30)->format('h:i A'),
-                        'duration_minutes' => 30,
-                    ];
+                    $half = $current->copy()->addMinutes(30);
+                    if ($half->gt($now)) {
+                        $slots[] = [
+                            'time' => $half->format('H:i'),
+                            'display' => $half->format('h:i A'),
+                            'duration_minutes' => 30,
+                        ];
+                    }
                 }
                 $current->addMinutes(30);
             }

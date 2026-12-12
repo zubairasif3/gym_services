@@ -113,12 +113,13 @@ Route::middleware('auth')->group(function () {
     
     // Appointment Routes (GET index first so it is not shadowed)
     Route::get('/appointments', [App\Http\Controllers\AppointmentController::class, 'index'])->name('appointments.index');
-    Route::post('/appointments', [App\Http\Controllers\AppointmentController::class, 'store'])->name('appointments.store');
+    // Unverified customers cannot bypass /email/verify to submit bookings.
+    Route::middleware('verified')->group(function () {
+        Route::post('/appointments', [App\Http\Controllers\AppointmentController::class, 'store'])->name('appointments.store');
+        Route::post('/appointments/{appointment}/cancel', [App\Http\Controllers\AppointmentController::class, 'cancelByClient'])->name('appointments.cancel.client');
+    });
     Route::get('/appointments/available-slots', [App\Http\Controllers\AppointmentController::class, 'getAvailableSlots'])->name('appointments.available-slots');
-    
-    // Client appointment routes
-    Route::post('/appointments/{appointment}/cancel', [App\Http\Controllers\AppointmentController::class, 'cancelByClient'])->name('appointments.cancel.client');
-    
+
     // Professional appointment routes
     Route::post('/appointments/{appointment}/confirm', [App\Http\Controllers\AppointmentController::class, 'confirm'])->name('appointments.confirm');
     Route::post('/appointments/{appointment}/cancel-professional', [App\Http\Controllers\AppointmentController::class, 'cancelByProfessional'])->name('appointments.cancel.professional');
