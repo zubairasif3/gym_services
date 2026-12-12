@@ -1,0 +1,156 @@
+name: Deploy to cPanel
+
+# public/build is gitignored, so Vite assets are built here and rsynced over SSH.
+# Required secrets: SSH_HOST, SSH_USER, SSH_PRIVATE_KEY
+# Optional secret: SSH_PORT (defaults to 22)
+# SSH_USER is the cPanel account, albertoperrotta9.
+
+"on":
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-cpanel-main
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  DEPLOY_PATH: /home/albertoperrotta9/public_html
+
+jobs:
+  deploy:
+    name: Build and deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Build frontend assets
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+          test -f public/build/manifest.json
+
+      - name: Configure OpenSSH
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          trim() {
+            local value="$1"
+            value="${value//$'\r'/}"
+            value="${value#"${value%%[![:space:]]*}"}"
+            value="${value%"${value##*[![:space:]]}"}"
+            printf '%s' "${value}"
+          }
+
+          SSH_HOST="$(trim "${SSH_HOST}")"
+          SSH_USER="$(trim "${SSH_USER}")"
+          PORT="$(trim "${SSH_PORT:-22}")"
+
+          if [ -z "${SSH_HOST}" ] || [ -z "${SSH_USER}" ] || [ -z "${SSH_PRIVATE_KEY}" ]; then
+            echo "Repository secrets SSH_HOST, SSH_USER, and SSH_PRIVATE_KEY are required." >&2
+            exit 1
+          fi
+          if [[ "${SSH_HOST}" =~ [[:space:]] || "${SSH_USER}" =~ [[:space:]] ]]; then
+            echo "SSH_HOST and SSH_USER must be single-line values without spaces." >&2
+            exit 1
+          fi
+          if [[ ! "${PORT}" =~ ^[0-9]+$ ]] || [ "${PORT}" -lt 1 ] || [ "${PORT}" -gt 65535 ]; then
+            echo "SSH_PORT must be a TCP port from 1 to 65535 (default 22)." >&2
+            exit 1
+          fi
+
+          mkdir -p "${HOME}/.ssh"
+          printf '%s' "${SSH_PRIVATE_KEY}" | tr -d '\r' > "${HOME}/.ssh/deploy_key"
+          if [ -n "$(tail -c 1 "${HOME}/.ssh/deploy_key")" ]; then
+            printf '\n' >> "${HOME}/.ssh/deploy_key"
+          fi
+          chmod 600 "${HOME}/.ssh/deploy_key"
+
+          if ! SSH_ASKPASS_REQUIRE=force SSH_ASKPASS=/bin/false ssh-keygen -y -f "${HOME}/.ssh/deploy_key" >/dev/null; then
+            echo "SSH_PRIVATE_KEY could not be read. Provide an unencrypted OpenSSH or PEM private key." >&2
+            exit 1
+          fi
+
+          cat > "${HOME}/.ssh/config" <<EOF
+          Host cpanel-deploy
+            HostName ${SSH_HOST}
+            User ${SSH_USER}
+            Port ${PORT}
+            IdentityFile ${HOME}/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking accept-new
+            UserKnownHostsFile ${HOME}/.ssh/known_hosts
+            GlobalKnownHostsFile /dev/null
+            BatchMode yes
+            ConnectTimeout 30
+            ServerAliveInterval 30
+            ServerAliveCountMax 4
+          EOF
+          chmod 600 "${HOME}/.ssh/config"
+          touch "${HOME}/.ssh/known_hosts"
+          chmod 600 "${HOME}/.ssh/known_hosts"
+
+      - name: Pull main and install Composer dependencies
+        run: |
+          set -euo pipefail
+          # DEPLOY_PATH is runner configuration; quote it so the remote shell receives one path argument.
+          # shellcheck disable=SC2029
+          ssh cpanel-deploy "bash --login -s -- $(printf '%q' "${DEPLOY_PATH}")" <<'EOF'
+          set -euo pipefail
+          cd "$1"
+          for cmd in git composer php; do
+            if ! command -v "${cmd}" >/dev/null 2>&1; then
+              echo "Required command not found on the server PATH: ${cmd}" >&2
+              exit 1
+            fi
+          done
+          export GIT_TERMINAL_PROMPT=0
+          git fetch origin main && git reset --hard origin/main
+          composer install --no-dev --optimize-autoloader --no-interaction
+          mkdir -p public/build
+          EOF
+
+      - name: Sync public/build over SSH
+        run: |
+          set -euo pipefail
+          rsync -az --delete --chmod=D755,F644 -e ssh \
+            public/build/ \
+            "cpanel-deploy:${DEPLOY_PATH}/public/build/"
+
+      - name: Migrate, optimize, and set permissions
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2029
+          ssh cpanel-deploy "bash --login -s -- $(printf '%q' "${DEPLOY_PATH}")" <<'EOF'
+          set -euo pipefail
+          cd "$1"
+          php artisan migrate --force
+          php artisan optimize:clear
+          php artisan optimize
+          php artisan filament:optimize
+          php artisan storage:link || true
+          chmod -R 755 storage bootstrap/cache && chmod -R 775 storage/logs
+          EOF
