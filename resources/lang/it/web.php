@@ -206,6 +206,8 @@ return [
         'only_clients_book' => 'Solo i clienti possono prenotare appuntamenti.',
         'only_clients_view_appointments' => 'Solo i clienti possono visualizzare questa pagina.',
         'dob_required_booking' => 'Completa il profilo con la data di nascita prima di prenotare.',
+        'complete_profile_cta' => 'Vai al mio profilo',
+        'profile_incomplete_hint' => 'Aggiungi la data di nascita nel profilo e riprova a prenotare.',
         'slot_not_available' => 'L\'orario selezionato non e disponibile.',
         'slot_already_booked' => 'Questo orario e gia prenotato.',
         'store_appointment_failed' => 'Impossibile creare l\'appuntamento. Riprova.',

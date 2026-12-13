@@ -122,7 +122,11 @@ class AppointmentController extends Controller
         $clientDateOfBirth = $user->profile?->date_of_birth?->format('Y-m-d');
 
         if (!$clientDateOfBirth) {
-            return response()->json(['error' => __('web.booking.dob_required_booking')], 422);
+            return response()->json([
+                'error' => __('web.booking.dob_required_booking'),
+                'code' => 'profile_incomplete',
+                'profile_url' => route('customer.profile'),
+            ], 422);
         }
 
         // Reject past appointments (timezone = Europe/Rome via config/app.php)

@@ -206,6 +206,8 @@ return [
         'only_clients_book' => 'Only clients can book appointments.',
         'only_clients_view_appointments' => 'Only clients can view this page.',
         'dob_required_booking' => 'Please complete your profile with date of birth before booking.',
+        'complete_profile_cta' => 'Go to my profile',
+        'profile_incomplete_hint' => 'Add your date of birth on your profile, then try booking again.',
         'slot_not_available' => 'The selected time slot is not available.',
         'slot_already_booked' => 'This time slot is already booked.',
         'store_appointment_failed' => 'Failed to create appointment. Please try again.',
