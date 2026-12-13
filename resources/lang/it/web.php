@@ -120,6 +120,7 @@ return [
         'available' => 'Disponibile',
         'waiting' => 'In attesa',
         'booked' => 'Prenotato',
+        'google_calendar' => 'Calendario Google',
         'no_service' => 'Seleziona un servizio dalla barra laterale per vedere gli orari disponibili.',
         'selected' => 'Selezionato:',
         'at' => 'alle',

@@ -38,6 +38,9 @@
                     <span class="booking-legend-item"><i class="booking-legend-box booking-legend-available"></i> {{ __('web.booking.available') }}</span>
                     <span class="booking-legend-item"><i class="booking-legend-box booking-legend-waiting"></i> {{ __('web.booking.waiting') }}</span>
                     <span class="booking-legend-item"><i class="booking-legend-box booking-legend-booked"></i> {{ __('web.booking.booked') }}</span>
+                    @if($isServiceOwner)
+                    <span class="booking-legend-item"><i class="booking-legend-box booking-legend-google"></i> {{ __('web.booking.google_calendar') }}</span>
+                    @endif
                 </div>
                 <p class="booking-timezone-label" id="booking-timezone-label" style="margin-top:12px;color:#9ca3af;font-size:0.75rem;">
                     {{ __('web.booking.timezone_label', ['tz' => config('app.timezone')]) }}
@@ -224,6 +227,11 @@
 .booking-legend-booked {
     background: #28a745;
 }
+@if($isServiceOwner)
+.booking-legend-google {
+    background: #6d28d9;
+}
+@endif
 .booking-main {
     flex: 1;
     padding: 24px;
@@ -1445,8 +1453,8 @@ document.addEventListener('DOMContentLoaded', function() {
                                     title: ev.title || webTranslations.eventAvailable,
                                     start: ev.start,
                                     end: ev.end,
-                                    backgroundColor: ev.color || '#00b3f1',
-                                    borderColor: ev.color || '#00b3f1',
+                                    backgroundColor: ev.color || ev.backgroundColor || '#00b3f1',
+                                    borderColor: ev.color || ev.borderColor || ev.backgroundColor || '#00b3f1',
                                     extendedProps: props,
                                     eventOrder: dur === 60 ? 0 : 1
                                 };
@@ -1477,6 +1485,9 @@ document.addEventListener('DOMContentLoaded', function() {
                 info.jsEvent.preventDefault();
                 const props = info.event.extendedProps || {};
                 var evTitleTrim = (info.event.title || '').trim();
+                if (props.google_event || props.source === 'google_calendar') {
+                    return;
+                }
                 var isBookedOrWaiting = (props.bookable === false)
                     || (props.status === 'confirmed' || props.status === 'pending')
                     || ['Booked', 'Waiting', 'Prenotato', 'In attesa'].indexOf(evTitleTrim) !== -1;
