@@ -415,10 +415,12 @@
     position: relative;
     z-index: 1;
 }
-/* Events layer: transparent so slot lane (+ buttons) shows through in empty cells */
+/* Events layer: transparent so slot lane (+ buttons) shows through in empty cells;
+   z-index keeps Available/Booked above the + lane after save-without-reload. */
 .booking-calendar-container .fc-timegrid-col-events {
     background: transparent;
     pointer-events: none;
+    z-index: 3;
 }
 .booking-calendar-container .fc-timegrid-col-events .fc-timegrid-event-harness {
     pointer-events: auto;
@@ -642,7 +644,7 @@
 .booking-calendar-container .fc-timegrid-axis {
     background: #252525;
 }
-/* Ensure time grid scrolls so 01:00–24:00 are all reachable */
+/* Ensure time grid scrolls so 00:00–23:00 are all reachable */
 .booking-calendar-container .fc-scrollgrid-section-body > * {
     overflow-y: auto;
 }
@@ -808,7 +810,10 @@ document.addEventListener('DOMContentLoaded', function() {
         endTime: @json(__('web.booking.end_time')),
         multiHourHint: @json(__('web.booking.multi_hour_hint')),
         timezoneLabel: @json(__('web.booking.timezone_label', ['tz' => config('app.timezone')])),
+        completeProfileCta: @json(__('web.booking.complete_profile_cta')),
+        profileIncompleteHint: @json(__('web.booking.profile_incomplete_hint')),
     };
+    const customerProfileUrl = @json(route('customer.profile'));
     const appointmentsIndexUrl = @json(route('appointments.index'));
     const serviceStorageKey = 'fitscout_selected_service_' + @json($professional->username);
     const singleServiceId = @json($professional->services->count() === 1 ? (string) $professional->services->first()->id : null);
@@ -881,6 +886,8 @@ document.addEventListener('DOMContentLoaded', function() {
     let calendar = null;
     let slotModalAppointmentId = null;
     let slotModalCanReject = false;
+    // Hoisted so add-slot Save (outside initCalendar) can refresh + cells after refetch.
+    let refreshOwnerSlotLanes = function() {};
 
     const serviceSelect = document.getElementById('service-select');
     const calendarContainer = document.getElementById('calendar-container');
@@ -888,6 +895,35 @@ document.addEventListener('DOMContentLoaded', function() {
 
     function getCalendarDataUrl() {
         return calendarDataUrl;
+    }
+
+    /** Refetch calendar events and wait until FullCalendar applies them, then refresh + lanes. */
+    function reloadCalendarAfterSlotChange() {
+        return new Promise(function(resolve) {
+            if (!calendar) {
+                resolve();
+                return;
+            }
+            var settled = false;
+            function finish() {
+                if (settled) return;
+                settled = true;
+                try { calendar.off('eventsSet', onEventsSet); } catch (e) {}
+                try { refreshOwnerSlotLanes(); } catch (e) {}
+                // Second pass after layout so newly mounted events are visible in getEvents().
+                setTimeout(function() {
+                    try { refreshOwnerSlotLanes(); } catch (e2) {}
+                    resolve();
+                }, 80);
+            }
+            function onEventsSet() {
+                finish();
+            }
+            calendar.on('eventsSet', onEventsSet);
+            calendar.refetchEvents();
+            // Safety timeout if eventsSet never fires (empty cache / aborted fetch).
+            setTimeout(finish, 1500);
+        });
     }
 
     function persistSelectedService(id) {
@@ -1165,8 +1201,10 @@ document.addEventListener('DOMContentLoaded', function() {
                     }
                     var html = '';
                     var hourIsPast = seg1Start.getTime() <= now.getTime();
-                    // Hide "+" for past days, past hours today, or occupied hours.
-                    if (cellDay < today || hourIsPast || fullCovered || firstCovered || secondCovered) {
+                    // Occupied hours: clear the lane so the blue Available event is visible (no opaque + cover).
+                    if (fullCovered || firstCovered || secondCovered) {
+                        html = '<span class="booking-slot-placeholder" style="background:transparent;border:none;"></span>';
+                    } else if (cellDay < today || hourIsPast) {
                         html = '<span class="booking-slot-placeholder"></span>';
                     } else {
                         html = '<span class="booking-slot-plus" ' +
@@ -1182,6 +1220,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
             }
         }
+        refreshOwnerSlotLanes = updateSlotLaneCells;
         calendar = new FullCalendar.Calendar(calendarContainer, {
             initialView: 'timeGridWeek',
             locale: getCalendarLocale(),
@@ -1195,12 +1234,16 @@ document.addEventListener('DOMContentLoaded', function() {
             slotLabelFormat: {
                 hour: '2-digit',
                 minute: '2-digit',
-                hour12: false
+                hour12: false,
+                // Avoid hourCycle h24 which renders midnight as 24:00 in some locales.
+                hourCycle: 'h23'
             },
             slotLabelContent: function(arg) {
                 var d = arg.date;
-                if (d.getHours() === 0 && d.getMinutes() === 0) return '24:00';
-                return arg.text;
+                var h = d.getHours();
+                var m = d.getMinutes();
+                // Always show clean 00:00–23:00 labels (never 24:00).
+                return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
             },
             slotLaneContent: function(arg) {
                 if (!isServiceOwner) return '';
@@ -1294,8 +1337,12 @@ document.addEventListener('DOMContentLoaded', function() {
                 var start = arg.event.start;
                 var h = start.getHours();
                 var m = start.getMinutes();
-                var startStr = (h === 0 && m === 0) ? '24:00' : (h.toString().padStart(2, '0') + ':' + m.toString().padStart(2, '0'));
-                return startStr;
+                return h.toString().padStart(2, '0') + ':' + m.toString().padStart(2, '0');
+            },
+            eventsSet: function() {
+                if (isServiceOwner) {
+                    setTimeout(function() { refreshOwnerSlotLanes(); }, 0);
+                }
             },
             eventClassNames: function(arg) {
                 var start = arg.event.start;
@@ -1412,8 +1459,8 @@ document.addEventListener('DOMContentLoaded', function() {
                                 errEl.style.borderColor = '#6b7280';
                             }
                             successCallback(events);
-                            if (isServiceOwner && typeof updateSlotLaneCells === 'function') {
-                                setTimeout(updateSlotLaneCells, 50);
+                            if (isServiceOwner) {
+                                setTimeout(function() { refreshOwnerSlotLanes(); }, 50);
                             }
                         });
                     })
@@ -1788,12 +1835,9 @@ document.addEventListener('DOMContentLoaded', function() {
 
             Promise.all(jobs)
                 .then(function() {
-                    if (calendar) {
-                        calendar.refetchEvents();
-                        setTimeout(function() {
-                            if (typeof updateSlotLaneCells === 'function') updateSlotLaneCells();
-                        }, 120);
-                    }
+                    return reloadCalendarAfterSlotChange();
+                })
+                .then(function() {
                     bookingSwal.fire({
                         icon: 'success',
                         title: isExternal ? webTranslations.externalAppointmentCreated : (useRepeat || intervals.length > 1 ? webTranslations.slotsAdded : webTranslations.slotAdded),
@@ -1807,7 +1851,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 .catch(function(err) {
                     var msg = err && err.data && err.data.error ? err.data.error : (err && err.error) || webTranslations.couldNotSaveSlot;
                     bookingSwal.fire({ icon: 'error', title: webTranslations.error, text: msg, confirmButtonText: webTranslations.ok, confirmButtonColor: '#00b3f1' });
-                    if (calendar) calendar.refetchEvents();
+                    reloadCalendarAfterSlotChange();
                 });
         });
     });
@@ -1888,7 +1932,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         confirmButtonText: webTranslations.ok,
                         confirmButtonColor: '#00b3f1'
                     });
-                    if (calendar) calendar.refetchEvents();
+                    reloadCalendarAfterSlotChange();
                 })
                 .catch(function(error) {
                     bookingSwal.fire({
@@ -1915,9 +1959,72 @@ document.addEventListener('DOMContentLoaded', function() {
         document.getElementById('modal-time').textContent = selectedTimeDisplay || new Date(selectedDate + 'T' + selectedTime + ':00').toLocaleTimeString(bookingDateLocaleTag(), {
             hour: '2-digit',
             minute: '2-digit',
-            hour12: false
+            hour12: false,
+            hourCycle: 'h23'
         });
+        var bookingErrorEl = document.getElementById('booking-confirm-error');
+        if (bookingErrorEl) {
+            bookingErrorEl.style.display = 'none';
+            bookingErrorEl.innerHTML = '';
+        }
         if (bookingConfirmModal) bookingConfirmModal.show();
+    }
+
+    function resetBookingSubmitButton() {
+        var submitBtn = document.getElementById('btn-confirm-booking');
+        if (!submitBtn) return;
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = '<i class="far fa-calendar-check"></i> ' + webTranslations.confirmLabel;
+    }
+
+    function extractBookingErrorMessage(data, fallback) {
+        if (!data) return fallback;
+        if (data.error) return data.error;
+        if (data.message && typeof data.message === 'string') return data.message;
+        if (data.errors && typeof data.errors === 'object') {
+            var firstKey = Object.keys(data.errors)[0];
+            if (firstKey && data.errors[firstKey] && data.errors[firstKey][0]) {
+                return data.errors[firstKey][0];
+            }
+        }
+        return fallback;
+    }
+
+    function showBookingError(payload) {
+        var data = payload || {};
+        var msg = extractBookingErrorMessage(data, webTranslations.errorTryAgain);
+        var profileUrl = data.profile_url || customerProfileUrl;
+        var isProfileIncomplete = data.code === 'profile_incomplete'
+            || /date of birth|data di nascita|complete your profile|completa il profilo/i.test(String(msg));
+
+        resetBookingSubmitButton();
+        if (bookingConfirmModal) {
+            try { bookingConfirmModal.hide(); } catch (e) {}
+        }
+
+        var html = '<p>' + escapeBookingHtml(msg) + '</p>';
+        if (isProfileIncomplete) {
+            html += '<p style="margin-top:0.75rem;">' + escapeBookingHtml(webTranslations.profileIncompleteHint) + '</p>';
+        }
+
+        var swalOpts = {
+            icon: 'error',
+            title: webTranslations.error,
+            html: html,
+            confirmButtonColor: '#00b3f1',
+            confirmButtonText: isProfileIncomplete ? webTranslations.completeProfileCta : webTranslations.ok,
+        };
+        if (isProfileIncomplete) {
+            swalOpts.showCancelButton = true;
+            swalOpts.cancelButtonText = webTranslations.close;
+            swalOpts.cancelButtonColor = '#6b7280';
+        }
+
+        bookingSwal.fire(swalOpts).then(function(res) {
+            if (isProfileIncomplete && res.isConfirmed) {
+                window.location.href = profileUrl;
+            }
+        });
     }
 
     var btnConfirmBooking = document.getElementById('btn-confirm-booking');
@@ -1953,61 +2060,55 @@ document.addEventListener('DOMContentLoaded', function() {
             method: 'POST',
             headers: {
                 'X-CSRF-TOKEN': '{{ csrf_token() }}',
-                'Accept': 'application/json'
+                'Accept': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest'
             },
             body: formData
         })
         .then(function(response) {
-            if (response.status === 401 || response.status === 403) {
-                return response.json().then(function(body) {
-                    throw { authRequired: true, message: body.error || webTranslations.loginRequiredText };
-                }).catch(function(err) {
-                    if (err.authRequired) throw err;
-                    throw { authRequired: true, message: webTranslations.loginRequiredText };
-                });
-            }
-            return response.json();
+            return response.json().then(function(data) {
+                return { ok: response.ok, status: response.status, data: data || {} };
+            }).catch(function() {
+                return { ok: response.ok, status: response.status, data: {} };
+            });
         })
-        .then(function(data) {
-            if (data.success) {
+        .then(function(result) {
+            if (result.ok && result.data && result.data.success) {
+                resetBookingSubmitButton();
                 if (bookingConfirmModal) bookingConfirmModal.hide();
                 bookingSwal.fire({
                     icon: 'success',
                     title: webTranslations.bookingSubmittedTitle,
-                    html: '<p>' + escapeBookingHtml(data.message || webTranslations.bookingSuccessDefault) + '</p><p>' + webTranslations.bookingSuccessFollowup + '</p>',
+                    html: '<p>' + escapeBookingHtml(result.data.message || webTranslations.bookingSuccessDefault) + '</p><p>' + webTranslations.bookingSuccessFollowup + '</p>',
                     confirmButtonText: webTranslations.ok,
                     confirmButtonColor: '#00b3f1'
                 }).then(function() {
                     window.location.href = appointmentsIndexUrl;
                 });
-            } else {
-                throw new Error(data.error || data.message || webTranslations.failedSubmitBooking);
+                return;
             }
-        })
-        .catch(function(error) {
-            var msg = error.message || webTranslations.errorTryAgain;
-            if (error.authRequired) {
-                msg = error.message || webTranslations.loginRequiredText;
+
+            if (result.status === 401 || result.status === 403) {
+                resetBookingSubmitButton();
+                if (bookingConfirmModal) {
+                    try { bookingConfirmModal.hide(); } catch (e) {}
+                }
                 bookingSwal.fire({
                     icon: 'warning',
                     title: webTranslations.loginRequired,
-                    text: msg,
+                    text: extractBookingErrorMessage(result.data, webTranslations.loginRequiredText),
                     confirmButtonText: webTranslations.ok,
                     confirmButtonColor: '#00b3f1'
                 }).then(function() {
                     window.location.href = loginUrl + '?intended=' + encodeURIComponent(returnUrl);
                 });
-            } else {
-                bookingSwal.fire({
-                    icon: 'error',
-                    title: webTranslations.error,
-                    text: msg,
-                    confirmButtonText: webTranslations.ok,
-                    confirmButtonColor: '#00b3f1'
-                });
+                return;
             }
-            submitBtn.disabled = false;
-            submitBtn.innerHTML = '<i class="far fa-calendar-check"></i> ' + webTranslations.confirmLabel;
+
+            showBookingError(result.data);
+        })
+        .catch(function() {
+            showBookingError({ error: webTranslations.errorTryAgain });
         });
     });
 

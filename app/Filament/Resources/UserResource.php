@@ -110,6 +110,7 @@ class UserResource extends Resource
                                     ])
                                     ->required()
                                     ->native(false)
+                                    ->live()
                                     ->placeholder(__('admin.fields.user_type'))
                                     // Do NOT default to Admin — require explicit selection (or Customer).
                                     ->default(null)
@@ -146,22 +147,39 @@ class UserResource extends Resource
                             ])
                     ]),
 
-                // Customer-specific fields
+                // Shared booking-ready profile fields for Customer + Professional (create and edit)
                 Section::make(__('admin.sections.customer_information'))
-                    ->visible(fn ($record) => $record && $record->user_type == 2)
+                    ->heading(fn ($get, $record) => (int) ($get('user_type') ?? $record?->user_type ?? 0) === 3
+                        ? __('admin.sections.professional_information')
+                        : __('admin.sections.customer_information'))
+                    ->visible(fn ($get, $record) => in_array((int) ($get('user_type') ?? $record?->user_type ?? 0), [2, 3], true))
                     ->schema([
                         Grid::make(['default' => 2])
                             ->schema([
                                 DatePicker::make('profile.date_of_birth')
                                     ->label(__('admin.fields.date_of_birth'))
+                                    ->native(false)
+                                    ->nullable()
                                     ->afterStateHydrated(function ($component, $state, $record) {
                                         if ($record && $record->profile) {
                                             $component->state($record->profile->date_of_birth);
                                         }
                                     }),
 
+                                TextInput::make('profile.phone')
+                                    ->label(__('admin.fields.phone'))
+                                    ->nullable()
+                                    ->maxLength(255)
+                                    ->afterStateHydrated(function ($component, $state, $record) {
+                                        if ($record && $record->profile) {
+                                            $component->state($record->profile->phone);
+                                        }
+                                    }),
+
                                 TextInput::make('profile.country')
                                     ->label(__('admin.fields.country'))
+                                    ->nullable()
+                                    ->maxLength(255)
                                     ->afterStateHydrated(function ($component, $state, $record) {
                                         if ($record && $record->profile) {
                                             $component->state($record->profile->country);
@@ -170,38 +188,8 @@ class UserResource extends Resource
 
                                 TextInput::make('profile.city')
                                     ->label(__('admin.fields.city'))
-                                    ->afterStateHydrated(function ($component, $state, $record) {
-                                        if ($record && $record->profile) {
-                                            $component->state($record->profile->city);
-                                        }
-                                    }),
-
-                                TextInput::make('profile.cap')
-                                    ->label(__('admin.fields.zip_code'))
-                                    ->afterStateHydrated(function ($component, $state, $record) {
-                                        if ($record && $record->profile) {
-                                            $component->state($record->profile->cap);
-                                        }
-                                    }),
-                            ])
-                    ]),
-
-                // Professional-specific fields
-                Section::make(__('admin.sections.professional_information'))
-                    ->visible(fn ($record) => $record && $record->user_type == 3)
-                    ->schema([
-                        Grid::make(['default' => 2])
-                            ->schema([
-                                TextInput::make('profile.country')
-                                    ->label(__('admin.fields.country'))
-                                    ->afterStateHydrated(function ($component, $state, $record) {
-                                        if ($record && $record->profile) {
-                                            $component->state($record->profile->country);
-                                        }
-                                    }),
-
-                                TextInput::make('profile.city')
-                                    ->label(__('admin.fields.city'))
+                                    ->nullable()
+                                    ->maxLength(255)
                                     ->afterStateHydrated(function ($component, $state, $record) {
                                         if ($record && $record->profile) {
                                             $component->state($record->profile->city);
@@ -210,6 +198,9 @@ class UserResource extends Resource
 
                                 TextInput::make('profile.address')
                                     ->label(__('admin.fields.address'))
+                                    ->nullable()
+                                    ->maxLength(255)
+                                    ->visible(fn ($get, $record) => (int) ($get('user_type') ?? $record?->user_type ?? 0) === 3)
                                     ->afterStateHydrated(function ($component, $state, $record) {
                                         if ($record && $record->profile) {
                                             $component->state($record->profile->address);
@@ -218,6 +209,8 @@ class UserResource extends Resource
 
                                 TextInput::make('profile.cap')
                                     ->label(__('admin.fields.zip_code'))
+                                    ->nullable()
+                                    ->maxLength(255)
                                     ->afterStateHydrated(function ($component, $state, $record) {
                                         if ($record && $record->profile) {
                                             $component->state($record->profile->cap);
