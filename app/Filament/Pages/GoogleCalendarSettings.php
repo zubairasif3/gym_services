@@ -126,6 +126,10 @@ class GoogleCalendarSettings extends Page
                 ->label(__('admin.google_calendar.sync_now'))
                 ->action(fn () => $this->syncNow())
                 ->visible(fn (): bool => $this->isConnected()),
+            Action::make('refreshCalendars')
+                ->label(__('admin.google_calendar.refresh_calendars'))
+                ->action(fn () => $this->refreshCalendars())
+                ->visible(fn (): bool => $this->isConnected()),
             Action::make('disconnect')
                 ->label(__('admin.google_calendar.disconnect'))
                 ->color('danger')
@@ -173,6 +177,12 @@ class GoogleCalendarSettings extends Page
         }
 
         $sync->pullEvents($connection);
+        try {
+            $sync->refreshAvailableCalendars($connection->fresh());
+        } catch (\Throwable $e) {
+            // Event pull already recorded last_error when the token or API failed.
+        }
+        $this->forgetCachedConnection();
         $connection->refresh();
 
         if ($connection->last_error) {
@@ -189,6 +199,34 @@ class GoogleCalendarSettings extends Page
             ->title(__('admin.google_calendar.synced'))
             ->success()
             ->send();
+    }
+
+    public function refreshCalendars(): void
+    {
+        $sync = app(GoogleCalendarSyncService::class);
+        $connection = $this->connection();
+        if (! $connection) {
+            return;
+        }
+
+        try {
+            $sync->refreshAvailableCalendars($connection);
+            $this->forgetCachedConnection();
+
+            Notification::make()
+                ->title(__('admin.google_calendar.calendars_refreshed'))
+                ->success()
+                ->send();
+        } catch (\Throwable $e) {
+            $this->forgetCachedConnection();
+            $fresh = $this->connection();
+
+            Notification::make()
+                ->title(__('admin.google_calendar.calendars_refresh_failed'))
+                ->body($fresh?->last_error ?: $e->getMessage())
+                ->danger()
+                ->send();
+        }
     }
 
     public function disconnect(): void
@@ -222,6 +260,11 @@ class GoogleCalendarSettings extends Page
         $user = Filament::auth()->user();
 
         return $user?->googleCalendarConnection;
+    }
+
+    protected function forgetCachedConnection(): void
+    {
+        Filament::auth()->user()?->unsetRelation('googleCalendarConnection');
     }
 
     /**

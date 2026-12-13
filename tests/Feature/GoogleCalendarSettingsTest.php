@@ -217,6 +217,12 @@ class GoogleCalendarSettingsTest extends TestCase
                 'items' => [],
                 'nextSyncToken' => 'manual-sync',
             ]),
+            'www.googleapis.com/calendar/v3/users/me/calendarList*' => Http::response([
+                'items' => [
+                    ['id' => 'primary', 'summary' => 'Primary', 'primary' => true],
+                    ['id' => 'fitscout-test@group.calendar.google.com', 'summary' => 'FitScout Test'],
+                ],
+            ]),
             'www.googleapis.com/calendar/v3/channels/stop' => Http::response([], 204),
         ]);
 
@@ -227,6 +233,7 @@ class GoogleCalendarSettingsTest extends TestCase
 
         $this->assertSame('manual-sync', $connection->fresh()->sync_token);
         $this->assertNotNull($connection->fresh()->last_synced_at);
+        $this->assertTrue(collect($connection->fresh()->available_calendars)->pluck('summary')->contains('FitScout Test'));
 
         Livewire::test(GoogleCalendarSettings::class)
             ->callAction('disconnect');
@@ -236,6 +243,33 @@ class GoogleCalendarSettingsTest extends TestCase
         $this->assertNull($appointment->fresh()->google_event_id);
         $this->assertNull($appointment->fresh()->google_calendar_id);
         Http::assertSent(fn (Request $request) => str_contains($request->url(), '/channels/stop'));
+    }
+
+    public function test_refresh_calendars_loads_newly_created_google_calendars(): void
+    {
+        $pro = $this->makeProfessional();
+        $connection = $this->makeConnection($pro);
+
+        Http::fake([
+            'www.googleapis.com/calendar/v3/users/me/calendarList*' => Http::response([
+                'items' => [
+                    ['id' => 'primary', 'summary' => 'Primary', 'primary' => true],
+                    ['id' => 'work@group.calendar.google.com', 'summary' => 'Work'],
+                    ['id' => 'fitscout-test@group.calendar.google.com', 'summary' => 'FitScout Test'],
+                ],
+            ]),
+        ]);
+
+        $this->actingAs($pro);
+
+        Livewire::test(GoogleCalendarSettings::class)
+            ->assertSee('Work')
+            ->assertDontSee('FitScout Test')
+            ->callAction('refreshCalendars')
+            ->assertSee('FitScout Test');
+
+        $summaries = collect($connection->fresh()->available_calendars)->pluck('summary');
+        $this->assertTrue($summaries->contains('FitScout Test'));
     }
 
     protected function makeConnection(User $professional, array $overrides = []): GoogleCalendarConnection

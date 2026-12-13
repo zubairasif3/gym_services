@@ -7,6 +7,7 @@ use App\Models\ExternalCalendarEvent;
 use App\Models\GoogleCalendarConnection;
 use App\Models\User;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
@@ -24,15 +25,7 @@ class GoogleCalendarSyncService
         }
 
         $primary = $this->client->getCalendar($accessToken, 'primary');
-        $available = collect($this->client->listCalendars($accessToken))
-            ->map(fn (array $calendar) => [
-                'id' => $calendar['id'] ?? '',
-                'summary' => $calendar['summary'] ?? ($calendar['id'] ?? ''),
-                'primary' => (bool) ($calendar['primary'] ?? false),
-            ])
-            ->filter(fn (array $calendar) => $calendar['id'] !== '')
-            ->values()
-            ->all();
+        $available = $this->mapCalendars($this->client->listCalendars($accessToken));
 
         $existing = GoogleCalendarConnection::query()
             ->where('professional_id', $user->id)
@@ -109,6 +102,20 @@ class GoogleCalendarSyncService
 
     public function pullEvents(GoogleCalendarConnection $connection, bool $allowGoneRetry = true): void
     {
+        $lock = Cache::lock('google-calendar-sync:'.$connection->id, 60);
+        if (! $lock->get()) {
+            return;
+        }
+
+        try {
+            $this->pullEventsLocked($connection, $allowGoneRetry);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    protected function pullEventsLocked(GoogleCalendarConnection $connection, bool $allowGoneRetry = true): void
+    {
         try {
             $connection = $this->ensureFreshToken($connection->fresh());
             $params = [
@@ -135,7 +142,7 @@ class GoogleCalendarSyncService
             if ($e->isGone() && $allowGoneRetry) {
                 $connection->forceFill(['sync_token' => null])->save();
                 ExternalCalendarEvent::query()->where('connection_id', $connection->id)->delete();
-                $this->pullEvents($connection->fresh(), false);
+                $this->pullEventsLocked($connection->fresh(), false);
 
                 return;
             }
@@ -143,6 +150,28 @@ class GoogleCalendarSyncService
             $this->recordError($connection, $e);
         } catch (\Throwable $e) {
             $this->recordError($connection, $e);
+        }
+    }
+
+    /**
+     * Re-fetch the professional's Google calendar list so newly created calendars appear.
+     *
+     * @return array<int, array{id: string, summary: string, primary: bool}>
+     */
+    public function refreshAvailableCalendars(GoogleCalendarConnection $connection): array
+    {
+        try {
+            $connection = $this->ensureFreshToken($connection->fresh());
+            $available = $this->mapCalendars($this->client->listCalendars($connection->access_token));
+
+            $connection->forceFill([
+                'available_calendars' => $available,
+            ])->save();
+
+            return $available;
+        } catch (\Throwable $e) {
+            $this->recordError($connection, $e);
+            throw $e;
         }
     }
 
@@ -335,9 +364,21 @@ class GoogleCalendarSyncService
             }
         }
 
-        $created = $this->client->createEvent($connection->access_token, $targetCalendar, $payload);
-        $this->rememberEventId($appointment, (string) ($created['id'] ?? ''), $targetCalendar);
-        $this->clearError($connection);
+        $payload['id'] = $this->outboundEventId($appointment);
+
+        try {
+            $created = $this->client->createEvent($connection->access_token, $targetCalendar, $payload);
+            $this->rememberEventId($appointment, (string) ($created['id'] ?? $payload['id']), $targetCalendar);
+            $this->clearError($connection);
+        } catch (GoogleCalendarException $e) {
+            if ($e->status !== 409) {
+                throw $e;
+            }
+
+            $existing = $this->client->getEvent($connection->access_token, $targetCalendar, $payload['id']);
+            $this->rememberEventId($appointment, (string) ($existing['id'] ?? $payload['id']), $targetCalendar);
+            $this->clearError($connection);
+        }
     }
 
     /**
@@ -491,6 +532,28 @@ class GoogleCalendarSyncService
         ];
     }
 
+    /**
+     * @param  array<int, array<string, mixed>>  $calendars
+     * @return array<int, array{id: string, summary: string, primary: bool}>
+     */
+    protected function mapCalendars(array $calendars): array
+    {
+        return collect($calendars)
+            ->map(fn (array $calendar) => [
+                'id' => $calendar['id'] ?? '',
+                'summary' => $calendar['summary'] ?? ($calendar['id'] ?? ''),
+                'primary' => (bool) ($calendar['primary'] ?? false),
+            ])
+            ->filter(fn (array $calendar) => $calendar['id'] !== '')
+            ->values()
+            ->all();
+    }
+
+    protected function outboundEventId(Appointment $appointment): string
+    {
+        return 'fsapt'.str_pad((string) $appointment->id, 8, '0', STR_PAD_LEFT);
+    }
+
     protected function rememberEventId(Appointment $appointment, string $eventId, string $calendarId): void
     {
         if ($eventId === '' || ! $appointment->exists) {
@@ -548,9 +611,14 @@ class GoogleCalendarSyncService
             'message' => $e->getMessage(),
         ]);
 
+        $message = $e->getMessage();
+        if ($e instanceof GoogleCalendarException && $e->isAuthError()) {
+            $message = __('admin.google_calendar.reconnect_required');
+        }
+
         try {
             $connection->forceFill([
-                'last_error' => mb_substr($e->getMessage(), 0, 2000),
+                'last_error' => mb_substr($message, 0, 2000),
             ])->save();
         } catch (\Throwable $saveError) {
             Log::error('Google Calendar last_error could not be saved', [

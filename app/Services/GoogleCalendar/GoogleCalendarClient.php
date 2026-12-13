@@ -133,6 +133,14 @@ class GoogleCalendarClient
     }
 
     /**
+     * @return array<string, mixed>
+     */
+    public function getEvent(string $accessToken, string $calendarId, string $eventId): array
+    {
+        return $this->request('GET', $this->eventUrl($calendarId, $eventId), $accessToken);
+    }
+
+    /**
      * @param  array<string, mixed>  $event
      * @return array<string, mixed>
      */
@@ -248,16 +256,18 @@ class GoogleCalendarClient
             return;
         }
 
+        $error = $response->json('error');
+        $errorCode = is_string($error) ? $error : null;
         $message = $response->json('error.message')
             ?? $response->json('error_description')
-            ?? (is_string($response->json('error')) ? $response->json('error') : null)
+            ?? $errorCode
             ?? 'Google Calendar request failed';
 
         if (! is_string($message)) {
             $message = 'Google Calendar request failed';
         }
 
-        throw new GoogleCalendarException(mb_substr($message, 0, 2000), $response->status());
+        throw new GoogleCalendarException(mb_substr($message, 0, 2000), $response->status(), $errorCode);
     }
 
     protected function calendarUrl(string $calendarId): string

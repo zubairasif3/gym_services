@@ -4,7 +4,9 @@ namespace Tests\Unit;
 
 use App\Models\ExternalCalendarEvent;
 use App\Services\GoogleCalendar\GoogleCalendarClient;
+use App\Services\GoogleCalendar\GoogleCalendarException;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class GoogleCalendarClientTest extends TestCase
@@ -69,5 +71,33 @@ class GoogleCalendarClientTest extends TestCase
 
         $this->assertSame([0, 24 * 60], $allDay->minuteRangeOnDate('2026-07-15'));
         $this->assertNull($allDay->minuteRangeOnDate('2026-07-16'));
+    }
+
+    public function test_token_and_api_failures_surface_auth_errors(): void
+    {
+        config([
+            'services.google_calendar.client_id' => 'client-id',
+            'services.google_calendar.client_secret' => 'client-secret',
+        ]);
+
+        Http::fake([
+            'oauth2.googleapis.com/token' => Http::response([
+                'error' => 'invalid_grant',
+                'error_description' => 'Token has been expired or revoked.',
+            ], 400),
+        ]);
+
+        try {
+            app(GoogleCalendarClient::class)->refreshAccessToken('revoked');
+            $this->fail('Expected GoogleCalendarException');
+        } catch (GoogleCalendarException $e) {
+            $this->assertTrue($e->isAuthError());
+            $this->assertSame('invalid_grant', $e->errorCode);
+            $this->assertSame(400, $e->status);
+        }
+
+        $this->assertTrue((new GoogleCalendarException('denied', 403))->isAuthError());
+        $this->assertTrue((new GoogleCalendarException('gone', 410))->isGone());
+        $this->assertFalse((new GoogleCalendarException('server', 500))->isAuthError());
     }
 }

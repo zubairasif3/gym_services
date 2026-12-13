@@ -120,6 +120,7 @@ return [
         'available' => 'Available',
         'waiting' => 'Waiting',
         'booked' => 'Booked',
+        'google_calendar' => 'Google Calendar',
         'no_service' => 'Select a service from the sidebar to see available time slots.',
         'selected' => 'Selected:',
         'at' => 'at',
