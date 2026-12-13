@@ -39,7 +39,17 @@
                     <span class="booking-legend-item"><i class="booking-legend-box booking-legend-waiting"></i> {{ __('web.booking.waiting') }}</span>
                     <span class="booking-legend-item"><i class="booking-legend-box booking-legend-booked"></i> {{ __('web.booking.booked') }}</span>
                 </div>
+                <p class="booking-timezone-label" id="booking-timezone-label" style="margin-top:12px;color:#9ca3af;font-size:0.75rem;">
+                    {{ __('web.booking.timezone_label', ['tz' => config('app.timezone')]) }}
+                </p>
             </div>
+            @if($isServiceOwner)
+            <div class="booking-sidebar-block" style="margin-top:auto;">
+                <a href="{{ url('/admin') }}" class="booking-btn booking-btn-outline" style="display:inline-flex;align-items:center;justify-content:center;width:100%;text-decoration:none;">
+                    <i class="fas fa-arrow-left me-2"></i> {{ __('web.booking.back_to_dashboard') }}
+                </a>
+            </div>
+            @endif
         </aside>
 
         <!-- Main: Calendar or Confirm -->
@@ -98,6 +108,9 @@
                             <p><strong>{{ __('web.booking.status') }}</strong> <span id="slot-modal-status" class="badge"></span></p>
                         </div>
                         <div class="modal-footer d-flex justify-content-end flex-wrap gap-2" style="border-color: #404040;">
+                            <button type="button" id="slot-modal-btn-reject" class="booking-btn booking-btn-outline" style="display: none; border-color:#dc3545;color:#dc3545;">
+                                <i class="far fa-times-circle"></i> {{ __('web.booking.reject_appointment') }}
+                            </button>
                             <button type="button" id="slot-modal-btn-confirm" class="booking-btn booking-btn-primary" style="display: none;">
                                 <i class="far fa-calendar-check"></i> {{ __('web.booking.confirm') }}
                             </button>
@@ -788,7 +801,18 @@ document.addEventListener('DOMContentLoaded', function() {
         confirmPendingAppointmentPrompt: @json(__('web.booking.confirm_pending_appointment_prompt')),
         confirmAppointmentSuccess: @json(__('web.booking.confirm_appointment_success')),
         confirmAppointmentFailed: @json(__('web.booking.confirm_appointment_failed')),
+        rejectAppointment: @json(__('web.booking.reject_appointment')),
+        rejectPendingAppointmentPrompt: @json(__('web.booking.reject_pending_appointment_prompt')),
+        rejectAppointmentSuccess: @json(__('web.booking.reject_appointment_success')),
+        rejectAppointmentFailed: @json(__('web.booking.reject_appointment_failed')),
+        endTime: @json(__('web.booking.end_time')),
+        multiHourHint: @json(__('web.booking.multi_hour_hint')),
+        timezoneLabel: @json(__('web.booking.timezone_label', ['tz' => config('app.timezone')])),
     };
+    const appointmentsIndexUrl = @json(route('appointments.index'));
+    const serviceStorageKey = 'fitscout_selected_service_' + @json($professional->username);
+    const singleServiceId = @json($professional->services->count() === 1 ? (string) $professional->services->first()->id : null);
+    const appTimezone = @json(config('app.timezone'));
 
     console.log('[Booking] Debug:', bookingDebug);
     console.log('[Booking] isServiceOwner =', isServiceOwner, '(plus button should', isServiceOwner ? 'show)' : 'be hidden)');
@@ -856,6 +880,7 @@ document.addEventListener('DOMContentLoaded', function() {
     let selectedDurationMinutes = 30;
     let calendar = null;
     let slotModalAppointmentId = null;
+    let slotModalCanReject = false;
 
     const serviceSelect = document.getElementById('service-select');
     const calendarContainer = document.getElementById('calendar-container');
@@ -865,9 +890,38 @@ document.addEventListener('DOMContentLoaded', function() {
         return calendarDataUrl;
     }
 
-    serviceSelect.addEventListener('change', function() {
-        selectedServiceId = this.value || null;
-        console.log('[Booking] Service changed: selectedServiceId =', selectedServiceId, 'isServiceOwner =', isServiceOwner);
+    function persistSelectedService(id) {
+        try {
+            if (id) localStorage.setItem(serviceStorageKey, String(id));
+            else localStorage.removeItem(serviceStorageKey);
+        } catch (e) {}
+        try {
+            var url = new URL(window.location.href);
+            if (id) url.searchParams.set('service', String(id));
+            else url.searchParams.delete('service');
+            window.history.replaceState({}, '', url.toString());
+        } catch (e) {}
+    }
+
+    function resolveInitialServiceId() {
+        var params = new URLSearchParams(window.location.search);
+        var fromQuery = params.get('service');
+        if (fromQuery && serviceSelect.querySelector('option[value="' + fromQuery + '"]')) return fromQuery;
+        try {
+            var fromStore = localStorage.getItem(serviceStorageKey);
+            if (fromStore && serviceSelect.querySelector('option[value="' + fromStore + '"]')) return fromStore;
+        } catch (e) {}
+        if (singleServiceId && serviceSelect.querySelector('option[value="' + singleServiceId + '"]')) return singleServiceId;
+        return null;
+    }
+
+    function applyServiceSelection(id, opts) {
+        opts = opts || {};
+        selectedServiceId = id || null;
+        if (serviceSelect.value !== (selectedServiceId || '')) {
+            serviceSelect.value = selectedServiceId || '';
+        }
+        if (!opts.skipPersist) persistSelectedService(selectedServiceId);
         var errEl = document.getElementById('calendar-error');
         if (errEl) errEl.style.display = 'none';
         var headerPlaceholder = document.getElementById('calendar-header-placeholder');
@@ -890,7 +944,26 @@ document.addEventListener('DOMContentLoaded', function() {
         }
         selectedDate = null;
         selectedTime = null;
+    }
+
+    serviceSelect.addEventListener('change', function() {
+        applyServiceSelection(this.value || null);
     });
+
+    function hideAppointmentDetailsModal() {
+        var modalEl = document.getElementById('appointment-details-modal');
+        if (modalEl && typeof bootstrap !== 'undefined') {
+            var inst = bootstrap.Modal.getInstance(modalEl);
+            if (inst) inst.hide();
+        }
+        slotModalAppointmentId = null;
+        slotModalCanReject = false;
+        var confirmBtn = document.getElementById('slot-modal-btn-confirm');
+        var rejectBtn = document.getElementById('slot-modal-btn-reject');
+        if (confirmBtn) confirmBtn.style.display = 'none';
+        if (rejectBtn) rejectBtn.style.display = 'none';
+        if (calendar) calendar.refetchEvents();
+    }
 
     var slotModalConfirmBtn = document.getElementById('slot-modal-btn-confirm');
     if (slotModalConfirmBtn) {
@@ -931,18 +1004,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     .then(function(result) {
                         slotModalConfirmBtn.disabled = false;
                         if (result.response.ok && result.data.success) {
-                            var modalEl = document.getElementById('appointment-details-modal');
-                            if (modalEl && typeof bootstrap !== 'undefined') {
-                                var inst = bootstrap.Modal.getInstance(modalEl);
-                                if (inst) {
-                                    inst.hide();
-                                }
-                            }
-                            slotModalAppointmentId = null;
-                            slotModalConfirmBtn.style.display = 'none';
-                            if (calendar) {
-                                calendar.refetchEvents();
-                            }
+                            hideAppointmentDetailsModal();
                             bookingSwal.fire({
                                 icon: 'success',
                                 title: webTranslations.ok,
@@ -962,6 +1024,73 @@ document.addEventListener('DOMContentLoaded', function() {
                     })
                     .catch(function() {
                         slotModalConfirmBtn.disabled = false;
+                        bookingSwal.fire({
+                            icon: 'error',
+                            title: webTranslations.error,
+                            text: webTranslations.errorTryAgain,
+                            confirmButtonText: webTranslations.ok,
+                            confirmButtonColor: '#00b3f1',
+                        });
+                    });
+            });
+        });
+    }
+
+    var slotModalRejectBtn = document.getElementById('slot-modal-btn-reject');
+    if (slotModalRejectBtn) {
+        slotModalRejectBtn.addEventListener('click', function() {
+            if (!slotModalAppointmentId) return;
+            bookingSwal.fire({
+                icon: 'warning',
+                title: webTranslations.rejectAppointment,
+                text: webTranslations.rejectPendingAppointmentPrompt,
+                showCancelButton: true,
+                confirmButtonText: webTranslations.rejectAppointment,
+                cancelButtonText: webTranslations.cancelButton,
+                confirmButtonColor: '#dc3545',
+                cancelButtonColor: '#6b7280',
+            }).then(function(res) {
+                if (!res.isConfirmed) return;
+                slotModalRejectBtn.disabled = true;
+                fetch('/appointments/' + slotModalAppointmentId + '/cancel-professional', {
+                    method: 'POST',
+                    headers: {
+                        'X-CSRF-TOKEN': '{{ csrf_token() }}',
+                        'Accept': 'application/json',
+                        'Content-Type': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                    },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({ cancellation_reason: null }),
+                })
+                    .then(function(response) {
+                        return response.json().then(function(data) {
+                            return { response: response, data: data };
+                        });
+                    })
+                    .then(function(result) {
+                        slotModalRejectBtn.disabled = false;
+                        if (result.response.ok && result.data.success) {
+                            hideAppointmentDetailsModal();
+                            bookingSwal.fire({
+                                icon: 'success',
+                                title: webTranslations.ok,
+                                text: result.data.message || webTranslations.rejectAppointmentSuccess,
+                                confirmButtonText: webTranslations.ok,
+                                confirmButtonColor: '#00b3f1',
+                            });
+                        } else {
+                            bookingSwal.fire({
+                                icon: 'error',
+                                title: webTranslations.error,
+                                text: (result.data && result.data.error) || webTranslations.rejectAppointmentFailed,
+                                confirmButtonText: webTranslations.ok,
+                                confirmButtonColor: '#00b3f1',
+                            });
+                        }
+                    })
+                    .catch(function() {
+                        slotModalRejectBtn.disabled = false;
                         bookingSwal.fire({
                             icon: 'error',
                             title: webTranslations.error,
@@ -1004,9 +1133,11 @@ document.addEventListener('DOMContentLoaded', function() {
             rangeEnd.setDate(rangeEnd.getDate() + 7);
             var events = calendar.getEvents();
             var rows = calendarContainer.querySelectorAll('.booking-slot-plus-row');
+            var now = new Date();
             for (var rowIdx = 0; rowIdx < rows.length; rowIdx++) {
-                var hour = rowIdx + 1;
-                if (hour > 24) break;
+                // Rows start at 00:00 when slotMinTime is midnight
+                var hour = rowIdx;
+                if (hour > 23) break;
                 var timeFirst = String(hour).padStart(2, '0') + ':00';
                 var timeSecond = String(hour).padStart(2, '0') + ':30';
                 var endHour = hour + 1;
@@ -1033,8 +1164,9 @@ document.addEventListener('DOMContentLoaded', function() {
                         if (es < seg2End && ee > seg2Start) secondCovered = true;
                     }
                     var html = '';
-                    // Hide the "+" for the entire hour slot as soon as any half is occupied.
-                    if (cellDay < today || fullCovered || firstCovered || secondCovered) {
+                    var hourIsPast = seg1Start.getTime() <= now.getTime();
+                    // Hide "+" for past days, past hours today, or occupied hours.
+                    if (cellDay < today || hourIsPast || fullCovered || firstCovered || secondCovered) {
                         html = '<span class="booking-slot-placeholder"></span>';
                     } else {
                         html = '<span class="booking-slot-plus" ' +
@@ -1055,8 +1187,9 @@ document.addEventListener('DOMContentLoaded', function() {
             locale: getCalendarLocale(),
             firstDay: 1, // start week on Monday
             headerToolbar: false,
-            slotMinTime: '01:00:00',
-            slotMaxTime: '25:00:00', /* include 24:00 row */
+            nowIndicator: true,
+            slotMinTime: '00:00:00',
+            slotMaxTime: '24:00:00',
             slotDuration: '01:00:00', /* hourly rows; 30-min slots added via + (max 2 per hour) */
             contentHeight: 747,
             slotLabelFormat: {
@@ -1075,6 +1208,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 var slotTime = String(slotDate.getHours()).padStart(2, '0') + ':' + String(slotDate.getMinutes()).padStart(2, '0');
                 var today = new Date();
                 today.setHours(0, 0, 0, 0);
+                var now = new Date();
                 /* Use view's visible week start (Monday) when available so plus buttons match displayed columns after week switch */
                 var weekStart;
                 if (calendar && calendar.view && calendar.view.activeStart) {
@@ -1096,9 +1230,12 @@ document.addEventListener('DOMContentLoaded', function() {
                 for (var c = 0; c < 7; c++) {
                     var cellDay = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + c);
                     cellDay.setHours(0, 0, 0, 0);
-                    var isPast = cellDay < today;
+                    var dateStr = cellDay.getFullYear() + '-' + String(cellDay.getMonth() + 1).padStart(2, '0') + '-' + String(cellDay.getDate()).padStart(2, '0');
+                    var slotStartDt = new Date(dateStr + 'T' + timeFirst);
+                    var isPastDay = cellDay < today;
+                    var isPastHour = slotStartDt.getTime() <= now.getTime();
                     html += '<div class="booking-slot-plus-cell">';
-                    if (isPast) {
+                    if (isPastDay || isPastHour) {
                         html += '<span class="booking-slot-placeholder"></span>';
                     } else {
                         var endHour = (hour + 1);
@@ -1185,7 +1322,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 var container = document.getElementById('calendar-container');
                 var colEvents = harness.closest('.fc-timegrid-col-events');
                 if (!colEvents) return;
-                var hourIndex = start.getHours() - 1;
+                var hourIndex = start.getHours(); // slotMinTime is 00:00
                 var row = null;
                 var axisSlots = container.querySelectorAll('.fc-timegrid-axis .fc-timegrid-slot');
                 if (axisSlots.length > hourIndex) {
@@ -1311,11 +1448,18 @@ document.addEventListener('DOMContentLoaded', function() {
                             statusEl.textContent = formatSlotStatusLabel(props.status, info.event.title);
                             statusEl.className = 'badge ' + (props.status === 'confirmed' ? 'bg-success' : ((props.status === 'pending' || isWaitingSlotTitle(info.event.title)) ? 'bg-warning text-dark' : 'bg-secondary'));
                             var confirmBtn = document.getElementById('slot-modal-btn-confirm');
+                            var rejectBtn = document.getElementById('slot-modal-btn-reject');
                             var canConfirm = !!(props.appointment_id && (props.status === 'pending' || isWaitingSlotTitle(info.event.title)));
-                            slotModalAppointmentId = canConfirm ? props.appointment_id : null;
+                            var canReject = !!(props.appointment_id && (props.status === 'pending' || props.status === 'confirmed' || isWaitingSlotTitle(info.event.title)));
+                            slotModalAppointmentId = (canConfirm || canReject) ? props.appointment_id : null;
+                            slotModalCanReject = canReject;
                             if (confirmBtn) {
                                 confirmBtn.style.display = canConfirm ? '' : 'none';
                                 confirmBtn.disabled = false;
+                            }
+                            if (rejectBtn) {
+                                rejectBtn.style.display = canReject ? '' : 'none';
+                                rejectBtn.disabled = false;
                             }
                             var modal = new bootstrap.Modal(modalEl);
                             modal.show();
@@ -1468,13 +1612,30 @@ document.addEventListener('DOMContentLoaded', function() {
         maxEnd.setMonth(maxEnd.getMonth() + 6);
         var maxEndStr = maxEnd.getFullYear() + '-' + String(maxEnd.getMonth() + 1).padStart(2, '0') + '-' + String(maxEnd.getDate()).padStart(2, '0');
 
+        function buildEndTimeOptions(startHHmm) {
+            var parts = startHHmm.split(':');
+            var startM = parseInt(parts[0], 10) * 60 + parseInt(parts[1] || '0', 10);
+            var opts = '';
+            for (var m = startM + 60; m <= 24 * 60; m += 60) {
+                var label = (m >= 24 * 60) ? '23:59' : (String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'));
+                var val = (m >= 24 * 60) ? '23:59' : label;
+                var selected = (m === startM + 60) ? ' selected' : '';
+                opts += '<option value="' + val + '"' + selected + '>' + label + '</option>';
+            }
+            return opts;
+        }
+
         var modalHtml = '<div class="text-left mt-2" style="padding:0.5rem 0;text-align:left;">' +
             '<label class="d-flex align-items-center gap-2 mb-2" style="font-weight:600;color:#111827;text-align:left;justify-content:flex-start;">' +
             '<input type="checkbox" id="swal-external-appointment" style="width:16px;height:16px;"> ' + webTranslations.externalAppointment + '</label>' +
             '<label class="block text-sm font-medium mb-1" style="display:block;text-align:left;">' + webTranslations.duration + '</label>' +
             '<select id="swal-slot-duration" class="swal2-input" style="width:100%;margin:0 0 8px 0;box-sizing:border-box;">' +
-            '<option value="30">' + webTranslations.thirtyMinutes + '</option><option value="60">' + webTranslations.oneHour + '</option></select>' +
-            '<div id="swal-half-wrap">' +
+            '<option value="60" selected>' + webTranslations.oneHour + '</option><option value="30">' + webTranslations.thirtyMinutes + '</option><option value="multi">Multi-hour</option></select>' +
+            '<div id="swal-end-wrap" style="display:none;">' +
+            '<label class="block text-sm font-medium mb-1" style="display:block;text-align:left;">' + webTranslations.endTime + '</label>' +
+            '<select id="swal-end-time" class="swal2-input" style="width:100%;margin:0 0 8px 0;box-sizing:border-box;">' + buildEndTimeOptions(slotTime) + '</select>' +
+            '<p style="font-size:0.8rem;color:#6b7280;margin:0 0 8px;">' + webTranslations.multiHourHint + '</p></div>' +
+            '<div id="swal-half-wrap" style="display:none;">' +
             '<label class="block text-sm font-medium mb-1" style="display:block;text-align:left;">' + webTranslations.halfHourOption + '</label>' +
             '<select id="swal-half-choice" class="swal2-input" style="width:100%;margin:0 0 8px 0;box-sizing:border-box;">' +
             (allowFirst ? '<option value="first">' + webTranslations.firstHalf + '</option>' : '') +
@@ -1502,9 +1663,27 @@ document.addEventListener('DOMContentLoaded', function() {
             cancelButtonColor: '#6b7280',
             confirmButtonText: webTranslations.save,
             cancelButtonText: webTranslations.cancelButton,
+            // Capture values BEFORE SweetAlert destroys the DOM (root cause of save-without-render / ghost slots).
+            preConfirm: function() {
+                var externalCb = document.getElementById('swal-external-appointment');
+                var durationSel = document.getElementById('swal-slot-duration');
+                var halfSel = document.getElementById('swal-half-choice');
+                var repeatSel = document.getElementById('swal-repeat-type');
+                var repeatEnd = document.getElementById('swal-repeat-end');
+                var endSel = document.getElementById('swal-end-time');
+                return {
+                    isExternal: !!(externalCb && externalCb.checked),
+                    duration: (durationSel && durationSel.value) || '60',
+                    halfChoice: (halfSel && halfSel.value) || 'first',
+                    repeatType: (repeatSel && repeatSel.value) || 'none',
+                    repeatEndDate: (repeatEnd && repeatEnd.value) || '',
+                    endTime: (endSel && endSel.value) || slotEnd1h
+                };
+            },
             didOpen: function() {
                 var durationSel = document.getElementById('swal-slot-duration');
                 var halfWrap = document.getElementById('swal-half-wrap');
+                var endWrap = document.getElementById('swal-end-wrap');
                 var repeatSel = document.getElementById('swal-repeat-type');
                 var repeatWrap = document.getElementById('swal-repeat-wrap');
                 var repeatEndWrap = document.getElementById('swal-repeat-end-wrap');
@@ -1513,8 +1692,9 @@ document.addEventListener('DOMContentLoaded', function() {
 
                 function toggleFields() {
                     var isExternal = !!externalCb.checked;
-                    var isOneHour = durationSel.value === '60';
-                    halfWrap.style.display = isOneHour ? 'none' : 'block';
+                    var mode = durationSel.value;
+                    halfWrap.style.display = mode === '30' ? 'block' : 'none';
+                    if (endWrap) endWrap.style.display = mode === 'multi' ? 'block' : 'none';
                     repeatWrap.style.display = isExternal ? 'none' : 'block';
                     if (isExternal) {
                         repeatSel.value = 'none';
@@ -1530,17 +1710,31 @@ document.addEventListener('DOMContentLoaded', function() {
                 toggleFields();
             }
         }).then(function(result) {
-            if (!result.isConfirmed) return;
+            if (!result.isConfirmed || !result.value) return;
 
-            var isExternal = !!(document.getElementById('swal-external-appointment') && document.getElementById('swal-external-appointment').checked);
-            var duration = (document.getElementById('swal-slot-duration') && document.getElementById('swal-slot-duration').value) || '30';
-            var halfChoice = (document.getElementById('swal-half-choice') && document.getElementById('swal-half-choice').value) || 'first';
-            var repeatType = (document.getElementById('swal-repeat-type') && document.getElementById('swal-repeat-type').value) || 'none';
-            var repeatEndDate = (document.getElementById('swal-repeat-end') && document.getElementById('swal-repeat-end').value) || '';
+            var form = result.value;
+            var isExternal = !!form.isExternal;
+            var duration = form.duration || '60';
+            var halfChoice = form.halfChoice || 'first';
+            var repeatType = form.repeatType || 'none';
+            var repeatEndDate = form.repeatEndDate || '';
             var useRepeat = !isExternal && (repeatType === 'daily' || repeatType === 'weekly') && repeatEndDate;
 
             var intervals = [];
-            if (duration === '60') {
+            if (duration === 'multi') {
+                var endTime = form.endTime || slotEnd1h;
+                var startParts = slotTime.split(':');
+                var endParts = endTime.split(':');
+                var startM = parseInt(startParts[0], 10) * 60 + parseInt(startParts[1] || '0', 10);
+                var endM = parseInt(endParts[0], 10) * 60 + parseInt(endParts[1] || '0', 10);
+                if (endTime === '23:59') endM = startM + Math.max(60, (24 * 60) - startM);
+                for (var m = startM; m + 59 <= endM; m += 60) {
+                    var sH = String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+                    var eM = m + 60;
+                    var eH = (eM >= 24 * 60) ? '23:59' : (String(Math.floor(eM / 60)).padStart(2, '0') + ':' + String(eM % 60).padStart(2, '0'));
+                    intervals.push({ start: sH, end: eH, duration: 60 });
+                }
+            } else if (duration === '60') {
                 intervals.push({ start: slotTime, end: slotEnd1h, duration: 60 });
             } else if (halfChoice === 'both') {
                 if (allowFirst) intervals.push({ start: slotTime, end: slotTimeSecond, duration: 30 });
@@ -1556,13 +1750,14 @@ document.addEventListener('DOMContentLoaded', function() {
                 return;
             }
 
-            function postAvailability(startTime, endTime) {
+            function postAvailability(startTime, endTime, intendedDuration) {
                 var fd = new FormData();
                 fd.append('service_id', selectedServiceId);
                 fd.append('availability_date', dateStr);
                 fd.append('start_time', startTime);
                 fd.append('end_time', endTime);
                 fd.append('is_active', '1');
+                fd.append('intended_duration_minutes', String(intendedDuration || 60));
                 if (useRepeat) {
                     fd.append('repeat_type', repeatType);
                     fd.append('repeat_end_date', repeatEndDate);
@@ -1588,23 +1783,31 @@ document.addEventListener('DOMContentLoaded', function() {
             }
 
             var jobs = intervals.map(function(iv) {
-                return isExternal ? postExternal(iv.start, iv.duration) : postAvailability(iv.start, iv.end);
+                return isExternal ? postExternal(iv.start, iv.duration) : postAvailability(iv.start, iv.end, iv.duration);
             });
 
             Promise.all(jobs)
                 .then(function() {
+                    if (calendar) {
+                        calendar.refetchEvents();
+                        setTimeout(function() {
+                            if (typeof updateSlotLaneCells === 'function') updateSlotLaneCells();
+                        }, 120);
+                    }
                     bookingSwal.fire({
                         icon: 'success',
-                        title: isExternal ? webTranslations.externalAppointmentCreated : (useRepeat ? webTranslations.slotsAdded : webTranslations.slotAdded),
+                        title: isExternal ? webTranslations.externalAppointmentCreated : (useRepeat || intervals.length > 1 ? webTranslations.slotsAdded : webTranslations.slotAdded),
                         text: isExternal ? webTranslations.externalSlotBooked : webTranslations.calendarUpdatedSuccess,
                         confirmButtonText: webTranslations.ok,
-                        confirmButtonColor: '#00b3f1'
+                        confirmButtonColor: '#00b3f1',
+                        timer: 2200,
+                        timerProgressBar: true
                     });
-                    if (calendar) calendar.refetchEvents();
                 })
                 .catch(function(err) {
                     var msg = err && err.data && err.data.error ? err.data.error : (err && err.error) || webTranslations.couldNotSaveSlot;
                     bookingSwal.fire({ icon: 'error', title: webTranslations.error, text: msg, confirmButtonText: webTranslations.ok, confirmButtonColor: '#00b3f1' });
+                    if (calendar) calendar.refetchEvents();
                 });
         });
     });
@@ -1775,7 +1978,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     confirmButtonText: webTranslations.ok,
                     confirmButtonColor: '#00b3f1'
                 }).then(function() {
-                    window.location.href = '{{ route("web.index") }}';
+                    window.location.href = appointmentsIndexUrl;
                 });
             } else {
                 throw new Error(data.error || data.message || webTranslations.failedSubmitBooking);
@@ -1808,8 +2011,9 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     });
 
-    if (selectedServiceId) {
-        initCalendar();
+    var initialService = resolveInitialServiceId();
+    if (initialService) {
+        applyServiceSelection(initialService, { skipPersist: false });
     } else {
         calendarNoService.style.display = 'block';
         calendarContainer.style.display = 'none';

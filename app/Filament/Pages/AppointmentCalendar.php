@@ -68,7 +68,8 @@ class AppointmentCalendar extends Page
 
         // Load appointments
         $appointmentsQuery = Appointment::where('professional_id', Filament::auth()->id())
-            ->whereBetween('appointment_date', [$startDate->toDateString(), $endDate->toDateString()]);
+            ->whereDate('appointment_date', '>=', $startDate->toDateString())
+            ->whereDate('appointment_date', '<=', $endDate->toDateString());
 
         if ($this->selectedServiceId) {
             $appointmentsQuery->where('service_id', $this->selectedServiceId);
@@ -103,7 +104,8 @@ class AppointmentCalendar extends Page
             $q->where('user_id', Filament::auth()->id());
         })
             ->where('is_active', true)
-            ->whereBetween('availability_date', [$startDate->toDateString(), $endDate->toDateString()]);
+            ->whereDate('availability_date', '>=', $startDate->toDateString())
+            ->whereDate('availability_date', '<=', $endDate->toDateString());
 
         if ($this->selectedServiceId) {
             $availabilitiesQuery->where('service_id', $this->selectedServiceId);

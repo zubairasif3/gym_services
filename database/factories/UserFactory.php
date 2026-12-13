@@ -23,22 +23,47 @@ class UserFactory extends Factory
      */
     public function definition(): array
     {
+        $name = fake()->firstName();
+        $surname = fake()->lastName();
+
         return [
-            'name' => fake()->name(),
+            'name' => $name,
+            'surname' => $surname,
+            'username' => Str::slug($name.'-'.$surname.'-'.fake()->unique()->numerify('###')),
             'email' => fake()->unique()->safeEmail(),
             'email_verified_at' => now(),
             'password' => static::$password ??= Hash::make('password'),
+            'user_type' => 2,
             'remember_token' => Str::random(10),
         ];
     }
 
-    /**
-     * Indicate that the model's email address should be unverified.
-     */
     public function unverified(): static
     {
         return $this->state(fn (array $attributes) => [
             'email_verified_at' => null,
+        ]);
+    }
+
+    public function admin(): static
+    {
+        return $this->state(fn (array $attributes) => [
+            'user_type' => 1,
+        ]);
+    }
+
+    public function customer(): static
+    {
+        return $this->state(fn (array $attributes) => [
+            'user_type' => 2,
+        ]);
+    }
+
+    public function professional(): static
+    {
+        return $this->state(fn (array $attributes) => [
+            'user_type' => 3,
+            'business_name' => fake()->company(),
         ]);
     }
 }

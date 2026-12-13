@@ -25,6 +25,7 @@ class Appointment extends Model
         'cancellation_reason',
         'cancelled_by',
         'cancelled_at',
+        'reminder_sent_at',
         'is_external',
         'external_color',
     ];
@@ -35,6 +36,7 @@ class Appointment extends Model
         'duration_minutes' => 'integer',
         'client_date_of_birth' => 'date',
         'cancelled_at' => 'datetime',
+        'reminder_sent_at' => 'datetime',
         'is_external' => 'boolean',
     ];
 
@@ -47,19 +49,64 @@ class Appointment extends Model
     }
 
     /**
-     * Get the client (user) for this appointment
+     * Get the client (user) for this appointment.
+     * withTrashed so historical admin/other-party views survive soft-deleted users.
      */
     public function client(): BelongsTo
     {
-        return $this->belongsTo(User::class, 'client_id');
+        return $this->belongsTo(User::class, 'client_id')->withTrashed();
     }
 
     /**
-     * Get the professional (user) for this appointment
+     * Get the professional (user) for this appointment.
+     * withTrashed so historical views survive soft-deleted professionals.
      */
     public function professional(): BelongsTo
     {
-        return $this->belongsTo(User::class, 'professional_id');
+        return $this->belongsTo(User::class, 'professional_id')->withTrashed();
+    }
+
+    /**
+     * Whether two minute-ranges overlap (adjacent boundaries do not overlap).
+     */
+    public static function rangesOverlap(int $startA, int $endA, int $startB, int $endB): bool
+    {
+        return $startA < $endB && $endA > $startB;
+    }
+
+    /**
+     * True if an active appointment for this professional overlaps the proposed slot
+     * across any of their services (ignores cancelled/rejected).
+     *
+     * @param  \Illuminate\Support\Collection<int, self>|null  $existing
+     */
+    public static function professionalHasOverlap(
+        int $professionalId,
+        string $dateStr,
+        int $startMinutes,
+        int $endMinutes,
+        ?int $ignoreAppointmentId = null,
+        $existing = null
+    ): bool {
+        $appointments = $existing ?? static::where('professional_id', $professionalId)
+            ->whereDate('appointment_date', $dateStr)
+            ->whereIn('status', ['pending', 'confirmed'])
+            ->when($ignoreAppointmentId, fn ($q) => $q->where('id', '!=', $ignoreAppointmentId))
+            ->get();
+
+        foreach ($appointments as $apt) {
+            if ($ignoreAppointmentId && (int) $apt->id === (int) $ignoreAppointmentId) {
+                continue;
+            }
+            $dur = (int) ($apt->duration_minutes ?? 30);
+            $exStartM = (int) $apt->appointment_time->format('H') * 60 + (int) $apt->appointment_time->format('i');
+            $exEndM = $exStartM + $dur;
+            if (static::rangesOverlap($startMinutes, $endMinutes, $exStartM, $exEndM)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -99,7 +146,7 @@ class Appointment extends Model
      */
     public function scopeUpcoming($query)
     {
-        return $query->where('appointment_date', '>=', now()->toDateString())
+        return $query->whereDate('appointment_date', '>=', now()->toDateString())
             ->where('status', '!=', 'cancelled')
             ->where('status', '!=', 'completed');
     }

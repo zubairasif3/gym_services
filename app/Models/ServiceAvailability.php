@@ -48,7 +48,7 @@ class ServiceAvailability extends Model
         $dateStr = $date instanceof \Carbon\Carbon
             ? $date->toDateString()
             : \Carbon\Carbon::parse($date)->toDateString();
-        return $query->where('availability_date', $dateStr);
+        return $query->whereDate('availability_date', $dateStr);
     }
 
     /**
@@ -58,7 +58,8 @@ class ServiceAvailability extends Model
     {
         $startStr = $start instanceof \Carbon\Carbon ? $start->toDateString() : \Carbon\Carbon::parse($start)->toDateString();
         $endStr = $end instanceof \Carbon\Carbon ? $end->toDateString() : \Carbon\Carbon::parse($end)->toDateString();
-        return $query->whereBetween('availability_date', [$startStr, $endStr]);
+        return $query->whereDate('availability_date', '>=', $startStr)
+            ->whereDate('availability_date', '<=', $endStr);
     }
 
     /**
@@ -76,7 +77,7 @@ class ServiceAvailability extends Model
     {
         /* Overlap: ranges overlap only if newStart < existingEnd AND newEnd > existingStart (touching at boundary = no overlap) */
         $overlapping = static::where('service_id', $serviceId)
-            ->where('availability_date', $dateStr)
+            ->whereDate('availability_date', $dateStr)
             ->where('is_active', true)
             ->whereRaw('start_time < ? AND end_time > ?', [$endTime, $startTime])
             ->exists();
@@ -93,7 +94,7 @@ class ServiceAvailability extends Model
         $hourEnd = $startHour < 23 ? sprintf('%02d:00', $startHour + 1) : '23:59';
 
         $slotsInHour = static::where('service_id', $serviceId)
-            ->where('availability_date', $dateStr)
+            ->whereDate('availability_date', $dateStr)
             ->where('is_active', true)
             ->where('start_time', '<', $hourEnd)
             ->where('end_time', '>', $hourStart)

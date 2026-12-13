@@ -56,7 +56,7 @@ class ServiceAvailabilityController extends Controller
 
         /* Overlap: ranges overlap only if newStart < existingEnd AND newEnd > existingStart (touching at boundary = no overlap) */
         $overlapping = ServiceAvailability::where('service_id', $service->id)
-            ->where('availability_date', $request->availability_date)
+            ->whereDate('availability_date', $request->availability_date)
             ->where('is_active', true)
             ->whereRaw('start_time < ? AND end_time > ?', [$request->end_time, $request->start_time])
             ->exists();
@@ -69,7 +69,14 @@ class ServiceAvailabilityController extends Controller
             return response()->json(['error' => 'Maximum one 1-hour slot or two 30-minute slots per hour for this service and date.'], 422);
         }
 
-        $slotDurationMinutes = Carbon::parse('1970-01-01 ' . $request->start_time)->diffInMinutes(Carbon::parse('1970-01-01 ' . $request->end_time));
+        $slotDurationMinutes = (int) ($request->input('slot_duration_minutes')
+            ?: Carbon::parse('1970-01-01 ' . $request->start_time)->diffInMinutes(Carbon::parse('1970-01-01 ' . $request->end_time)));
+        // Normalize near-hour end-of-day spans (23:00–23:59) to the intended duration.
+        if ($request->filled('intended_duration_minutes')) {
+            $slotDurationMinutes = (int) $request->intended_duration_minutes;
+        } elseif ($slotDurationMinutes === 59) {
+            $slotDurationMinutes = 60;
+        }
 
         $availability = ServiceAvailability::create([
             'service_id' => $service->id,
@@ -122,7 +129,7 @@ class ServiceAvailabilityController extends Controller
         $repeatType = $request->input('repeat_type', 'none');
         if ($repeatType === 'none') {
             $overlapping = ServiceAvailability::where('service_id', $service->id)
-                ->where('availability_date', $request->availability_date)
+                ->whereDate('availability_date', $request->availability_date)
                 ->where('is_active', true)
                 ->whereRaw('start_time < ? AND end_time > ?', [$request->end_time, $request->start_time])
                 ->exists();
@@ -135,7 +142,11 @@ class ServiceAvailabilityController extends Controller
                 return response()->json(['error' => 'Maximum two 30-minute slots per hour for this service and date.'], 422);
             }
 
-            $slotDurationMinutes = Carbon::parse('1970-01-01 ' . $request->start_time)->diffInMinutes(Carbon::parse('1970-01-01 ' . $request->end_time));
+            $slotDurationMinutes = (int) ($request->input('intended_duration_minutes')
+                ?: Carbon::parse('1970-01-01 ' . $request->start_time)->diffInMinutes(Carbon::parse('1970-01-01 ' . $request->end_time)));
+            if ($slotDurationMinutes === 59) {
+                $slotDurationMinutes = 60;
+            }
 
             $availability = ServiceAvailability::create([
                 'service_id' => $service->id,
@@ -220,18 +231,13 @@ class ServiceAvailabilityController extends Controller
             $startTime = $request->start_time ?? $serviceAvailability->start_time->format('H:i');
             $endTime = $request->end_time ?? $serviceAvailability->end_time->format('H:i');
 
+            // Adjacent slots (10:00–11:00 and 11:00–12:00) must NOT collide:
+            // overlap only when newStart < existingEnd AND newEnd > existingStart.
             $overlapping = ServiceAvailability::where('service_id', $serviceAvailability->service_id)
                 ->where('id', '!=', $serviceAvailability->id)
-                ->where('availability_date', $date)
+                ->whereDate('availability_date', $date)
                 ->where('is_active', true)
-                ->where(function ($query) use ($startTime, $endTime) {
-                    $query->whereBetween('start_time', [$startTime, $endTime])
-                        ->orWhereBetween('end_time', [$startTime, $endTime])
-                        ->orWhere(function ($q) use ($startTime, $endTime) {
-                            $q->where('start_time', '<=', $startTime)
-                                ->where('end_time', '>=', $endTime);
-                        });
-                })
+                ->whereRaw('start_time < ? AND end_time > ?', [$endTime, $startTime])
                 ->exists();
 
             if ($overlapping) {

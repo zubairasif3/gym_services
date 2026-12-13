@@ -12,43 +12,46 @@ class EditUser extends EditRecord
 {
     protected static string $resource = UserResource::class;
 
-    public function mount(int | string $record): void
-    {
-        parent::mount($record);
-        
-        // Redirect Customer and Professional users to view page
-        if (in_array($this->record->user_type, [2, 3])) {
-            $this->redirect($this->getResource()::getUrl('view', ['record' => $record]));
-        }
-    }
-
     protected function getHeaderActions(): array
     {
         return [
-            Actions\DeleteAction::make()
-                ->visible(fn () => $this->record->user_type == 1), // Only allow delete for Admin users
+            Actions\ViewAction::make(),
+            Actions\DeleteAction::make(),
+            Actions\RestoreAction::make(),
+            Actions\ForceDeleteAction::make(),
         ];
     }
-    
+
     protected function getRedirectUrl(): string
     {
         return $this->getResource()::getUrl('index');
     }
-    
+
+    protected function mutateFormDataBeforeSave(array $data): array
+    {
+        if (array_key_exists('email_verified_edit', $this->data)) {
+            $data['email_verified_at'] = $this->data['email_verified_edit'] ? ($this->record->email_verified_at ?? now()) : null;
+        }
+
+        return $data;
+    }
+
     protected function handleRecordUpdate(Model $record, array $data): Model
     {
-        // Prevent updating Customer and Professional users
-        if (in_array($record->user_type, [2, 3])) {
-            return $record;
+        $profileData = $data['profile'] ?? null;
+        unset($data['profile'], $data['email_verified'], $data['email_verified_edit']);
+
+        if (is_array($profileData)) {
+            if ($record->profile) {
+                $record->profile->update($profileData);
+            } else {
+                $profileData['user_id'] = $record->id;
+                UserProfile::create($profileData);
+            }
         }
-        
-        if($record->profile){
-            $record->profile->update($data['profile']);
-        }else{
-            $data['profile']['user_id'] = $record->id;
-            UserProfile::create($data['profile']);
-        }
+
         $record->update($data);
+
         return $record;
     }
 }

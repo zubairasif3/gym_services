@@ -19,11 +19,9 @@ use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\DatePicker;
 use Illuminate\Database\Eloquent\Builder;
-use Filament\Forms\Components\Relationship;
 use App\Filament\Resources\UserResource\Pages;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
-use App\Filament\Resources\UserResource\RelationManagers;
-use App\Models\Category;
+use Illuminate\Validation\Rules\Unique;
 
 
 class UserResource extends Resource
@@ -52,6 +50,14 @@ class UserResource extends Resource
         return  $user->user_type == 1;
     }
 
+    public static function getEloquentQuery(): Builder
+    {
+        return parent::getEloquentQuery()
+            ->withoutGlobalScopes([
+                SoftDeletingScope::class,
+            ]);
+    }
+
     public static function form(Form $form): Form
     {
         return $form
@@ -62,53 +68,84 @@ class UserResource extends Resource
                             ->schema([
                                 TextInput::make('name')
                                     ->required()
-                                    ->maxLength(255)
-                                    ->disabled(fn ($record) => $record && in_array($record->user_type, [2, 3])),
+                                    ->maxLength(255),
 
                                 TextInput::make('surname')
-                                    ->maxLength(255)
-                                    ->disabled(fn ($record) => $record && in_array($record->user_type, [2, 3])),
+                                    ->maxLength(255),
 
                                 TextInput::make('username')
                                     ->maxLength(255)
-                                    ->disabled(fn ($record) => $record && in_array($record->user_type, [2, 3])),
+                                    ->unique(
+                                        table: User::class,
+                                        column: 'username',
+                                        ignorable: fn (?User $record) => $record,
+                                        modifyRuleUsing: fn (Unique $rule) => $rule->whereNull('deleted_at')
+                                    ),
 
                                 TextInput::make('email')
                                     ->required()
                                     ->email()
                                     ->maxLength(255)
-                                    ->disabled(fn ($record) => $record && in_array($record->user_type, [2, 3])),
+                                    ->unique(
+                                        table: User::class,
+                                        column: 'email',
+                                        ignorable: fn (?User $record) => $record,
+                                        modifyRuleUsing: fn (Unique $rule) => $rule->whereNull('deleted_at')
+                                    ),
 
                                 TextInput::make('password')
                                     ->required(
-                                        fn(string $context): bool => $context === 'create'
+                                        fn (string $context): bool => $context === 'create'
                                     )
-                                    ->dehydrated(fn($state) => filled($state))
+                                    ->dehydrated(fn ($state) => filled($state))
                                     ->string()
                                     ->minLength(6)
-                                    ->password()
-                                    ->visible(fn ($record) => !$record || $record->user_type == 1)
-                                    ->disabled(fn ($record) => $record && in_array($record->user_type, [2, 3])),
+                                    ->password(),
 
                                 Select::make('user_type')
                                     ->options([
-                                        1 => __('admin.status.admin'),
                                         2 => __('admin.status.customer'),
                                         3 => __('admin.status.professional'),
+                                        1 => __('admin.status.admin'),
                                     ])
                                     ->required()
-                                    ->default(1)
-                                    ->label(__('admin.fields.user_type'))
-                                    ->disabled(fn ($record) => $record && in_array($record->user_type, [2, 3])),
+                                    ->native(false)
+                                    ->placeholder(__('admin.fields.user_type'))
+                                    // Do NOT default to Admin — require explicit selection (or Customer).
+                                    ->default(null)
+                                    ->label(__('admin.fields.user_type')),
+
+                                Toggle::make('email_verified')
+                                    ->label(__('admin.fields.email_verified') !== 'admin.fields.email_verified'
+                                        ? __('admin.fields.email_verified')
+                                        : 'Email Verified')
+                                    ->default(true)
+                                    ->dehydrated(false)
+                                    ->helperText('Admin-created users can log in immediately when verified.')
+                                    ->visibleOn('create')
+                                    ->afterStateHydrated(function (Toggle $component, $state, ?User $record) {
+                                        if ($record) {
+                                            $component->state($record->email_verified_at !== null);
+                                        }
+                                    }),
+
+                                Toggle::make('email_verified_edit')
+                                    ->label('Email Verified')
+                                    ->dehydrated(false)
+                                    ->visibleOn('edit')
+                                    ->afterStateHydrated(function (Toggle $component, $state, ?User $record) {
+                                        if ($record) {
+                                            $component->state($record->email_verified_at !== null);
+                                        }
+                                    }),
 
                                 TextInput::make('business_name')
                                     ->label(__('admin.fields.business_name'))
                                     ->maxLength(255)
-                                    ->visible(fn ($record) => $record && $record->user_type == 3)
-                                    ->disabled(fn ($record) => $record && in_array($record->user_type, [2, 3])),
+                                    ->visible(fn ($get, $record) => (int) ($get('user_type') ?? $record?->user_type) === 3),
                             ])
                     ]),
-                
+
                 // Customer-specific fields
                 Section::make(__('admin.sections.customer_information'))
                     ->visible(fn ($record) => $record && $record->user_type == 2)
@@ -117,7 +154,6 @@ class UserResource extends Resource
                             ->schema([
                                 DatePicker::make('profile.date_of_birth')
                                     ->label(__('admin.fields.date_of_birth'))
-                                    ->disabled()
                                     ->afterStateHydrated(function ($component, $state, $record) {
                                         if ($record && $record->profile) {
                                             $component->state($record->profile->date_of_birth);
@@ -126,7 +162,6 @@ class UserResource extends Resource
 
                                 TextInput::make('profile.country')
                                     ->label(__('admin.fields.country'))
-                                    ->disabled()
                                     ->afterStateHydrated(function ($component, $state, $record) {
                                         if ($record && $record->profile) {
                                             $component->state($record->profile->country);
@@ -135,7 +170,6 @@ class UserResource extends Resource
 
                                 TextInput::make('profile.city')
                                     ->label(__('admin.fields.city'))
-                                    ->disabled()
                                     ->afterStateHydrated(function ($component, $state, $record) {
                                         if ($record && $record->profile) {
                                             $component->state($record->profile->city);
@@ -144,7 +178,6 @@ class UserResource extends Resource
 
                                 TextInput::make('profile.cap')
                                     ->label(__('admin.fields.zip_code'))
-                                    ->disabled()
                                     ->afterStateHydrated(function ($component, $state, $record) {
                                         if ($record && $record->profile) {
                                             $component->state($record->profile->cap);
@@ -161,7 +194,6 @@ class UserResource extends Resource
                             ->schema([
                                 TextInput::make('profile.country')
                                     ->label(__('admin.fields.country'))
-                                    ->disabled()
                                     ->afterStateHydrated(function ($component, $state, $record) {
                                         if ($record && $record->profile) {
                                             $component->state($record->profile->country);
@@ -170,7 +202,6 @@ class UserResource extends Resource
 
                                 TextInput::make('profile.city')
                                     ->label(__('admin.fields.city'))
-                                    ->disabled()
                                     ->afterStateHydrated(function ($component, $state, $record) {
                                         if ($record && $record->profile) {
                                             $component->state($record->profile->city);
@@ -179,7 +210,6 @@ class UserResource extends Resource
 
                                 TextInput::make('profile.address')
                                     ->label(__('admin.fields.address'))
-                                    ->disabled()
                                     ->afterStateHydrated(function ($component, $state, $record) {
                                         if ($record && $record->profile) {
                                             $component->state($record->profile->address);
@@ -188,7 +218,6 @@ class UserResource extends Resource
 
                                 TextInput::make('profile.cap')
                                     ->label(__('admin.fields.zip_code'))
-                                    ->disabled()
                                     ->afterStateHydrated(function ($component, $state, $record) {
                                         if ($record && $record->profile) {
                                             $component->state($record->profile->cap);
@@ -207,24 +236,24 @@ class UserResource extends Resource
                                 if (!$record) {
                                     return __('admin.messages.no_subcategories_assigned');
                                 }
-                                
+
                                 $userSubcategories = $record->userSubcategories()->with('subcategory')->orderBy('priority')->get();
-                                
+
                                 if ($userSubcategories->isEmpty()) {
                                     return __('admin.messages.no_subcategories_assigned');
                                 }
-                                
+
                                 $subcategoryNames = $userSubcategories->map(function ($userSubcategory) {
                                     return $userSubcategory->subcategory->name ?? __('admin.messages.unknown');
                                 })->filter()->implode(', ');
-                                
+
                                 return $subcategoryNames ?: __('admin.messages.no_subcategories_assigned');
                             }),
                     ]),
 
                 // Admin/General Profile Information (for Admin users only)
                 Section::make(__('admin.sections.profile_information'))
-                    ->visible(fn ($record) => !$record || $record->user_type == 1)
+                    ->visible(fn ($record, $get) => (int) ($get('user_type') ?? $record?->user_type ?? 0) === 1)
                     ->schema([
                         Grid::make(['default' => 2])
                             ->schema([
@@ -314,20 +343,28 @@ class UserResource extends Resource
                 TextColumn::make('user_type_label')
                     ->label(__('admin.fields.user_type'))
                     ->sortable(),
+
+                TextColumn::make('deleted_at')
+                    ->label('Deleted')
+                    ->dateTime()
+                    ->sortable()
+                    ->toggleable(isToggledHiddenByDefault: true),
             ])
             ->filters([
-                //
+                Tables\Filters\TrashedFilter::make(),
             ])
             ->actions([
                 Tables\Actions\ViewAction::make(),
-                Tables\Actions\EditAction::make()
-                    ->visible(fn ($record) => $record->user_type == 1), // Only allow edit for Admin users
-                Tables\Actions\DeleteAction::make()
-                    ->visible(fn ($record) => $record->user_type == 1), // Only allow delete for Admin users
+                Tables\Actions\EditAction::make(),
+                Tables\Actions\DeleteAction::make(),
+                Tables\Actions\RestoreAction::make(),
+                Tables\Actions\ForceDeleteAction::make(),
             ])
             ->bulkActions([
                 Tables\Actions\BulkActionGroup::make([
                     Tables\Actions\DeleteBulkAction::make(),
+                    Tables\Actions\RestoreBulkAction::make(),
+                    Tables\Actions\ForceDeleteBulkAction::make(),
                 ]),
             ]);
     }
