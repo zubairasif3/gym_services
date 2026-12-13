@@ -3,9 +3,11 @@
 namespace App\Providers;
 
 use App\Http\Responses\Filament\AdminLogoutResponse;
+use App\Models\Appointment;
 use App\Models\Category;
 use App\Models\ProfileMedia;
 use App\Models\Service;
+use App\Observers\AppointmentObserver;
 use App\Observers\ProfileMediaObserver;
 use App\Observers\ServiceObserver;
 use Filament\Http\Responses\Auth\Contracts\LogoutResponse as FilamentLogoutResponseContract;
@@ -29,6 +31,7 @@ class AppServiceProvider extends ServiceProvider
     {
         ProfileMedia::observe(ProfileMediaObserver::class);
         Service::observe(ServiceObserver::class);
+        Appointment::observe(AppointmentObserver::class);
 
         // Share active categories with views when the table exists (skip during early boot/migrate).
         $categories = collect();

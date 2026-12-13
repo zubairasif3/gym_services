@@ -1,16 +1,18 @@
 <?php
 
-use Stripe\Stripe;
-use App\Models\User;
+use App\Filament\Pages\ChatPage;
+use App\Http\Controllers\HomeController;
 use App\Models\Notification;
-use Stripe\Customer;
-use Stripe\Exception\CardException;
+use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Route;
-use App\Http\Controllers\HomeController;
-use Filament\Facades\Filament;
-use App\Filament\Pages\ChatPage;
+use Stripe\Customer;
+use Stripe\Exception\CardException;
+use Stripe\Stripe;
+
+Route::post('/webhooks/google-calendar', App\Http\Controllers\GoogleCalendarWebhookController::class)
+    ->name('webhooks.google-calendar');
 
 Route::post('/locale', function (Request $request) {
     $locale = $request->input('locale', 'en');
@@ -22,7 +24,6 @@ Route::post('/locale', function (Request $request) {
 
     return back();
 })->name('locale.switch');
-
 
 Route::get('/', [HomeController::class, 'index'])->name('web.index');
 Route::get('/contact', [HomeController::class, 'contact'])->name('web.contact');
@@ -62,7 +63,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/followers', [App\Http\Controllers\FollowerController::class, 'followers'])->name('followers');
     Route::get('/api/follow/count/{user}', [App\Http\Controllers\FollowerController::class, 'getCount'])->name('follow.count');
     Route::get('/api/follow/check/{user}', [App\Http\Controllers\FollowerController::class, 'checkFollowing'])->name('follow.check');
-    
+
     // Notification Routes
     Route::get('/notifications', [App\Http\Controllers\NotificationController::class, 'index'])->name('notifications');
     Route::patch('/notifications/{notification}/read', [App\Http\Controllers\NotificationController::class, 'markAsRead'])->name('notifications.read');
@@ -70,7 +71,7 @@ Route::middleware('auth')->group(function () {
     Route::delete('/notifications/{notification}', [App\Http\Controllers\NotificationController::class, 'destroy'])->name('notifications.destroy');
     Route::get('/api/notifications/unread-count', [App\Http\Controllers\NotificationController::class, 'getUnreadCount'])->name('notifications.unread-count');
     Route::get('/api/notifications/latest', [App\Http\Controllers\NotificationController::class, 'getLatest'])->name('notifications.latest');
-    
+
     // Chat Routes
     Route::get('/messages', [App\Http\Controllers\ChatController::class, 'index'])->name('messages');
     Route::post('/chat/room/{receiver}', [App\Http\Controllers\ChatController::class, 'getOrCreateRoom'])->name('chat.room.create');
@@ -79,7 +80,7 @@ Route::middleware('auth')->group(function () {
     Route::post('/chat/upload-attachment', [App\Http\Controllers\ChatController::class, 'uploadAttachment'])->name('chat.upload');
     Route::get('/api/chat/unread-count', [App\Http\Controllers\ChatController::class, 'getUnreadCount'])->name('chat.unread-count');
     Route::post('/chat/message/{messageId}/button-action', [App\Http\Controllers\ChatController::class, 'handleButtonAction'])->name('chat.button-action');
-    
+
     // Professional Profile Routes
     Route::get('/profile/edit', [App\Http\Controllers\ProfessionalProfileController::class, 'edit'])->name('profile.edit');
     Route::put('/profile/update', [App\Http\Controllers\ProfessionalProfileController::class, 'update'])->name('profile.update');
@@ -90,27 +91,27 @@ Route::middleware('auth')->group(function () {
     Route::post('/customer/profile/details', [App\Http\Controllers\CustomerProfileController::class, 'updateDetails'])->name('customer.profile.details');
     Route::post('/customer/profile/avatar', [App\Http\Controllers\CustomerProfileController::class, 'updateAvatar'])->name('customer.profile.avatar');
     Route::post('/customer/profile/password', [App\Http\Controllers\CustomerProfileController::class, 'updatePassword'])->name('customer.profile.password');
-    
+
     // Profile Media Routes
     Route::post('/profile/media/upload', [App\Http\Controllers\ProfessionalProfileController::class, 'uploadMedia'])->name('profile.media.upload');
     Route::delete('/profile/media/{id}', [App\Http\Controllers\ProfessionalProfileController::class, 'deleteMedia'])->name('profile.media.delete');
     Route::post('/profile/media/reorder', [App\Http\Controllers\ProfessionalProfileController::class, 'reorderMedia'])->name('profile.media.reorder');
-    
+
     // Gig Review Routes (Authenticated)
     Route::post('/gigs/{gig}/reviews', [App\Http\Controllers\GigReviewController::class, 'store'])->name('gigs.reviews.store');
     Route::put('/reviews/{review}', [App\Http\Controllers\GigReviewController::class, 'update'])->name('gigs.reviews.update');
     Route::delete('/reviews/{review}', [App\Http\Controllers\GigReviewController::class, 'destroy'])->name('gigs.reviews.destroy');
     Route::post('/reviews/{review}/helpful', [App\Http\Controllers\GigReviewController::class, 'markHelpful'])->name('gigs.reviews.helpful');
-    
+
     // Gig Save Routes (Authenticated)
     Route::post('/gigs/{gig}/save', [App\Http\Controllers\GigSaveController::class, 'toggle'])->name('gigs.save.toggle');
     Route::get('/api/gigs/{gig}/save/check', [App\Http\Controllers\GigSaveController::class, 'check'])->name('gigs.save.check');
     Route::get('/api/saved-gigs', [App\Http\Controllers\GigSaveController::class, 'savedGigs'])->name('gigs.saved');
-    
+
     // Service Routes (Professional Users Only)
     Route::resource('services', App\Http\Controllers\ServiceController::class);
     Route::get('/api/services/subcategories/{categoryId}', [App\Http\Controllers\ServiceController::class, 'getSubcategories'])->name('services.subcategories');
-    
+
     // Appointment Routes (GET index first so it is not shadowed)
     Route::get('/appointments', [App\Http\Controllers\AppointmentController::class, 'index'])->name('appointments.index');
     // Unverified customers cannot bypass /email/verify to submit bookings.
@@ -125,7 +126,10 @@ Route::middleware('auth')->group(function () {
     Route::post('/appointments/{appointment}/cancel-professional', [App\Http\Controllers\AppointmentController::class, 'cancelByProfessional'])->name('appointments.cancel.professional');
     Route::post('/appointments/external', [App\Http\Controllers\AppointmentController::class, 'storeExternal'])->name('appointments.store.external');
     Route::get('/appointments/calendar-data', [App\Http\Controllers\AppointmentController::class, 'calendarData'])->name('appointments.calendar.data');
-    
+
+    Route::get('/google-calendar/connect', [App\Http\Controllers\GoogleCalendarController::class, 'redirect'])->name('google-calendar.connect');
+    Route::get('/google-calendar/callback', [App\Http\Controllers\GoogleCalendarController::class, 'callback'])->name('google-calendar.callback');
+
     // Service Availability Routes
     Route::get('/api/service-availabilities', [App\Http\Controllers\ServiceAvailabilityController::class, 'index'])->name('service-availabilities.index');
     Route::post('/api/service-availabilities', [App\Http\Controllers\ServiceAvailabilityController::class, 'store'])->name('service-availabilities.store');
@@ -160,7 +164,7 @@ Route::get('/api/subcategories/{categoryId}', function ($categoryId) {
         ->select('id', 'name')
         ->orderBy('name')
         ->get();
-    
+
     return response()->json($subcategories);
 });
 
@@ -169,19 +173,19 @@ Route::get('/api/check-stripe-config', function () {
     if (config('app.env') !== 'local') {
         return response()->json(['isLocal' => false]);
     }
-    
+
     $stripeKey = config('services.stripe.key');
     $stripeSecret = config('services.stripe.secret');
-    
+
     $isTestKey = strpos($stripeKey, 'pk_test_') === 0;
     $isTestSecret = strpos($stripeSecret, 'sk_test_') === 0;
-    
+
     return response()->json([
         'isLocal' => true,
         'isTestKey' => $isTestKey,
         'isTestSecret' => $isTestSecret,
-        'hasKeys' => !empty($stripeKey) && !empty($stripeSecret),
-        'keyPreview' => $stripeKey ? substr($stripeKey, 0, 8) . '...' : 'Not set',
+        'hasKeys' => ! empty($stripeKey) && ! empty($stripeSecret),
+        'keyPreview' => $stripeKey ? substr($stripeKey, 0, 8).'...' : 'Not set',
     ]);
 });
 
@@ -192,42 +196,42 @@ Route::post('/api/create-setup-intent-for-registration', function (Request $requ
         if (config('app.env') === 'local') {
             $stripeSecret = config('services.stripe.secret');
             $isTestSecret = strpos($stripeSecret, 'sk_test_') === 0;
-            
-            if (!$isTestSecret && !empty($stripeSecret)) {
+
+            if (! $isTestSecret && ! empty($stripeSecret)) {
                 return response()->json([
                     'error' => true,
-                    'message' => '⚠️ Live mode keys detected in local environment! Please update your .env file:\nSTRIPE_KEY=pk_test_...\nSTRIPE_SECRET=sk_test_...\n\nGet your test keys from: https://dashboard.stripe.com/test/apikeys'
+                    'message' => '⚠️ Live mode keys detected in local environment! Please update your .env file:\nSTRIPE_KEY=pk_test_...\nSTRIPE_SECRET=sk_test_...\n\nGet your test keys from: https://dashboard.stripe.com/test/apikeys',
                 ], 400);
             }
         }
-        
+
         Stripe::setApiKey(config('services.stripe.secret'));
-        
+
         // Create a temporary setup intent without customer (we'll attach it later)
         $setupIntent = \Stripe\SetupIntent::create([
             'payment_method_types' => ['card'],
         ]);
-        
+
         return response()->json(['clientSecret' => $setupIntent->client_secret]);
     } catch (CardException $e) {
         // Card was declined - provide helpful error message
         $message = $e->getMessage();
-        
+
         // In local environment, provide more helpful test mode guidance
         if (config('app.env') === 'local' && strpos($message, 'live mode') !== false) {
             $message = 'Test card used with live mode keys. Please ensure you are using Stripe TEST keys in your .env file when in local environment. Test card: 4242 4242 4242 4242';
         }
-        
+
         return response()->json([
             'error' => true,
-            'message' => $message
+            'message' => $message,
         ], 400);
     } catch (\Exception $e) {
         return response()->json([
             'error' => true,
-            'message' => config('app.env') === 'local' 
+            'message' => config('app.env') === 'local'
                 ? 'Stripe error. Make sure you are using TEST API keys in your .env file: STRIPE_KEY=pk_test_... and STRIPE_SECRET=sk_test_...'
-                : $e->getMessage()
+                : $e->getMessage(),
         ], 400);
     }
 });
@@ -249,7 +253,6 @@ Route::post('/store-payment-method', function (Request $request) {
 
     return response()->json(['message' => 'Payment method saved.']);
 });
-
 
 // use Stripe\PaymentIntent;
 
@@ -279,14 +282,14 @@ Route::post('/store-payment-method', function (Request $request) {
 // Temporary route to create test notifications (for development only)
 Route::get('/create-test-notifications', function () {
     $user = User::find(1); // Test User
-    
-    if (!$user) {
+
+    if (! $user) {
         return 'User not found';
     }
-    
+
     // Clear existing notifications for this user
     Notification::where('user_id', $user->id)->delete();
-    
+
     // Create test notifications
     Notification::create([
         'user_id' => $user->id,
@@ -294,27 +297,27 @@ Route::get('/create-test-notifications', function () {
         'data' => ['message' => 'John Doe started following you'],
         'read_at' => null,
     ]);
-    
+
     Notification::create([
         'user_id' => $user->id,
         'type' => 'message',
         'data' => ['message' => 'You have a new message from Sarah Smith'],
         'read_at' => null,
     ]);
-    
+
     Notification::create([
         'user_id' => $user->id,
         'type' => 'review',
         'data' => ['message' => 'New 5-star review on "Professional Personal Training"'],
         'read_at' => null,
     ]);
-    
+
     Notification::create([
         'user_id' => $user->id,
         'type' => 'order',
         'data' => ['message' => 'New order received for €140.00'],
         'read_at' => null,
     ]);
-    
-    return 'Created 4 test notifications for ' . $user->name . '. <br><a href="/admin">Go to Admin Panel</a>';
+
+    return 'Created 4 test notifications for '.$user->name.'. <br><a href="/admin">Go to Admin Panel</a>';
 })->name('create.test.notifications');

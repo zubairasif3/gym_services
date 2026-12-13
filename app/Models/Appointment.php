@@ -2,10 +2,10 @@
 
 namespace App\Models;
 
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Carbon\Carbon;
 
 class Appointment extends Model
 {
@@ -28,6 +28,8 @@ class Appointment extends Model
         'reminder_sent_at',
         'is_external',
         'external_color',
+        'google_event_id',
+        'google_calendar_id',
     ];
 
     protected $casts = [
@@ -106,6 +108,13 @@ class Appointment extends Model
             }
         }
 
+        foreach (ExternalCalendarEvent::blockingOnDate($professionalId, $dateStr) as $event) {
+            $range = $event->minuteRangeOnDate($dateStr);
+            if ($range && static::rangesOverlap($startMinutes, $endMinutes, $range[0], $range[1])) {
+                return true;
+            }
+        }
+
         return false;
     }
 
@@ -172,9 +181,9 @@ class Appointment extends Model
      */
     public function canBeCancelled(): bool
     {
-        $appointmentDateTime = Carbon::parse($this->appointment_date->format('Y-m-d') . ' ' . $this->appointment_time->format('H:i:s'));
+        $appointmentDateTime = Carbon::parse($this->appointment_date->format('Y-m-d').' '.$this->appointment_time->format('H:i:s'));
         $hoursUntilAppointment = now()->diffInHours($appointmentDateTime, false);
-        
+
         return $hoursUntilAppointment >= 24;
     }
 
@@ -183,7 +192,7 @@ class Appointment extends Model
      */
     public function getAppointmentDateTimeAttribute(): Carbon
     {
-        return Carbon::parse($this->appointment_date->format('Y-m-d') . ' ' . $this->appointment_time->format('H:i:s'));
+        return Carbon::parse($this->appointment_date->format('Y-m-d').' '.$this->appointment_time->format('H:i:s'));
     }
 
     /**
@@ -193,7 +202,7 @@ class Appointment extends Model
     {
         $appointmentDateTime = $this->appointment_datetime;
         $hoursUntilAppointment = now()->diffInHours($appointmentDateTime, false);
-        
+
         return $hoursUntilAppointment >= 23 && $hoursUntilAppointment <= 25;
     }
 }

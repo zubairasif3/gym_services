@@ -2,17 +2,16 @@
 
 namespace App\Models;
 
+use Filament\Models\Contracts\FilamentUser;
+use Filament\Models\Contracts\HasAvatar;
+use Filament\Panel;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
-use Illuminate\Support\Facades\Storage;
-use Illuminate\Notifications\Notifiable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Foundation\Auth\User as Authenticatable;
+use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Filament\Models\Contracts\FilamentUser;
-use Filament\Panel;
-use Filament\Models\Contracts\HasAvatar;
 
 class User extends Authenticatable implements FilamentUser, HasAvatar, MustVerifyEmail
 {
@@ -24,6 +23,7 @@ class User extends Authenticatable implements FilamentUser, HasAvatar, MustVerif
      * stay intact while freeing values for re-registration / restore.
      */
     public const SOFT_DELETE_EMAIL_SUFFIX = '__deleted_';
+
     public const SOFT_DELETE_USERNAME_SUFFIX = '__deleted_';
 
     protected static function booted(): void
@@ -103,6 +103,7 @@ class User extends Authenticatable implements FilamentUser, HasAvatar, MustVerif
             'password' => 'hashed',
         ];
     }
+
     public function profile()
     {
         return $this->hasOne(UserProfile::class);
@@ -140,6 +141,7 @@ class User extends Authenticatable implements FilamentUser, HasAvatar, MustVerif
 
         return $types[$this->user_type] ?? 'Unknown';
     }
+
     public function gigs()
     {
         return $this->hasMany(Gig::class);
@@ -210,8 +212,8 @@ class User extends Authenticatable implements FilamentUser, HasAvatar, MustVerif
     public function subcategories()
     {
         return $this->belongsToMany(Subcategory::class, 'user_subcategories')
-                    ->withPivot('priority')
-                    ->withTimestamps();
+            ->withPivot('priority')
+            ->withTimestamps();
     }
 
     // Followers & Following Relationships
@@ -302,6 +304,11 @@ class User extends Authenticatable implements FilamentUser, HasAvatar, MustVerif
         return $this->hasMany(Appointment::class, 'professional_id');
     }
 
+    public function googleCalendarConnection()
+    {
+        return $this->hasOne(GoogleCalendarConnection::class, 'professional_id');
+    }
+
     public function cancellationTracking()
     {
         return $this->hasMany(ClientCancellationTracking::class, 'client_id');
@@ -312,7 +319,8 @@ class User extends Authenticatable implements FilamentUser, HasAvatar, MustVerif
     {
         $firstInitial = $this->name ? strtoupper(substr($this->name, 0, 1)) : '';
         $lastInitial = $this->surname ? strtoupper(substr($this->surname, 0, 1)) : '';
-        return $firstInitial . $lastInitial;
+
+        return $firstInitial.$lastInitial;
     }
 
     public function isProfessional()
@@ -338,16 +346,16 @@ class User extends Authenticatable implements FilamentUser, HasAvatar, MustVerif
         // Send different notifications based on user type
         if ($this->user_type == 3) {
             // Professional/Seller
-            $this->notify(new \App\Notifications\VerifyEmailProfessional());
+            $this->notify(new \App\Notifications\VerifyEmailProfessional);
         } else {
             // Customer (user_type == 2)
-            $this->notify(new \App\Notifications\VerifyEmailCustomer());
+            $this->notify(new \App\Notifications\VerifyEmailCustomer);
         }
     }
 
     public function getFilamentAvatarUrl(): ?string
     {
-        return $this->avatar_url ? ('/storage/'. $this->avatar_url) : null;
+        return $this->avatar_url ? ('/storage/'.$this->avatar_url) : null;
     }
 
     public function canAccessPanel(Panel $panel): bool
@@ -359,5 +367,4 @@ class User extends Authenticatable implements FilamentUser, HasAvatar, MustVerif
 
         return in_array($this->user_type, [1, 3]);
     }
-
 }

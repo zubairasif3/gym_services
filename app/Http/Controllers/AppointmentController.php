@@ -3,26 +3,28 @@
 namespace App\Http\Controllers;
 
 use App\Models\Appointment;
-use App\Models\Service;
-use App\Models\User;
-use App\Models\ServiceAvailability;
 use App\Models\ClientCancellationTracking;
-use App\Notifications\AppointmentRequestReceived;
-use App\Notifications\AppointmentConfirmed;
-use App\Notifications\AppointmentCancelledByProfessional;
+use App\Models\ExternalCalendarEvent;
+use App\Models\Service;
+use App\Models\ServiceAvailability;
+use App\Models\User;
 use App\Notifications\AppointmentCancelledByClient;
+use App\Notifications\AppointmentCancelledByProfessional;
+use App\Notifications\AppointmentConfirmed;
+use App\Notifications\AppointmentRequestReceived;
 use App\Notifications\NewBookingRequest;
 use App\Services\CancellationTrackingService;
 use App\Services\ChatService;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Carbon\Carbon;
 
 class AppointmentController extends Controller
 {
     protected $cancellationService;
+
     protected $chatService;
 
     public function __construct()
@@ -94,7 +96,7 @@ class AppointmentController extends Controller
     public function store(Request $request)
     {
         // Check if user is authenticated and is a client
-        if (!Auth::check() || Auth::user()->user_type !== 2) {
+        if (! Auth::check() || Auth::user()->user_type !== 2) {
             return response()->json(['error' => __('web.booking.only_clients_book')], 403);
         }
 
@@ -121,7 +123,7 @@ class AppointmentController extends Controller
         $clientPhone = $user->profile?->phone ?? null;
         $clientDateOfBirth = $user->profile?->date_of_birth?->format('Y-m-d');
 
-        if (!$clientDateOfBirth) {
+        if (! $clientDateOfBirth) {
             return response()->json([
                 'error' => __('web.booking.dob_required_booking'),
                 'code' => 'profile_incomplete',
@@ -130,13 +132,13 @@ class AppointmentController extends Controller
         }
 
         // Reject past appointments (timezone = Europe/Rome via config/app.php)
-        $appointmentDateTime = Carbon::parse($request->appointment_date . ' ' . $request->appointment_time);
+        $appointmentDateTime = Carbon::parse($request->appointment_date.' '.$request->appointment_time);
         if ($appointmentDateTime->lte(now())) {
             return response()->json(['error' => __('web.booking.invalid_selection_text')], 422);
         }
 
         // Check if client is blocked from booking
-        if (!ClientCancellationTracking::canClientBook(Auth::id())) {
+        if (! ClientCancellationTracking::canClientBook(Auth::id())) {
             $tracking = ClientCancellationTracking::getOrCreateForCurrentMonth(Auth::id());
             $blockedLabel = $tracking->blocked_until->locale(app()->getLocale())->isoFormat('LL');
 
@@ -160,7 +162,6 @@ class AppointmentController extends Controller
             $appointment = DB::transaction(function () use (
                 $service,
                 $professional,
-                $user,
                 $clientName,
                 $clientSurname,
                 $clientEmail,
@@ -181,7 +182,7 @@ class AppointmentController extends Controller
                     ->lockForUpdate()
                     ->get();
 
-                $isAvailable = $availabilityRows->contains(function ($availability) use ($slotStart, $slotEndForCoverage, $ourStartM, $ourEndM) {
+                $isAvailable = $availabilityRows->contains(function ($availability) use ($ourStartM, $ourEndM) {
                     $avStartM = (int) $availability->start_time->format('H') * 60 + (int) $availability->start_time->format('i');
                     $avEndM = (int) $availability->end_time->format('H') * 60 + (int) $availability->end_time->format('i');
                     // Treat near-hour end (e.g. 23:59 with 60-min preferred duration) as covering full slot.
@@ -239,9 +240,11 @@ class AppointmentController extends Controller
                 return response()->json(['error' => __('web.booking.slot_already_booked')], 422);
             }
             Log::error('Appointment store: create failed', ['exception' => $e->getMessage(), 'trace' => $e->getTraceAsString()]);
+
             return response()->json(['error' => __('web.booking.store_appointment_failed')], 500);
         } catch (\Exception $e) {
             Log::error('Appointment store: create failed', ['exception' => $e->getMessage(), 'trace' => $e->getTraceAsString()]);
+
             return response()->json(['error' => __('web.booking.store_appointment_failed')], 500);
         }
 
@@ -296,6 +299,7 @@ class AppointmentController extends Controller
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
+
             return response()->json(['error' => __('web.booking.confirm_appointment_failed')], 500);
         }
     }
@@ -315,7 +319,7 @@ class AppointmentController extends Controller
         }
 
         // Check 24-hour window
-        if (!$appointment->canBeCancelled()) {
+        if (! $appointment->canBeCancelled()) {
             return response()->json([
                 'error' => __('web.booking.cancel_must_be_24h'),
             ], 422);
@@ -349,6 +353,7 @@ class AppointmentController extends Controller
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
+
             return response()->json(['error' => __('web.booking.cancel_appointment_failed')], 500);
         }
     }
@@ -395,6 +400,7 @@ class AppointmentController extends Controller
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
+
             return response()->json(['error' => __('web.booking.cancel_appointment_failed')], 500);
         }
     }
@@ -467,6 +473,7 @@ class AppointmentController extends Controller
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
+
             return response()->json(['error' => __('web.booking.external_appointment_failed')], 500);
         }
     }
@@ -502,7 +509,7 @@ class AppointmentController extends Controller
         $appointments = $appointmentsQuery->with(['service', 'client'])
             ->get()
             ->map(function ($appointment) {
-                $color = match($appointment->status) {
+                $color = match ($appointment->status) {
                     'pending' => '#dc3545',   // Red - Waiting/Pending
                     'confirmed' => '#28a745', // Green - Booked
                     'cancelled' => '#6c757d', // Gray
@@ -510,15 +517,15 @@ class AppointmentController extends Controller
                 };
 
                 $durationMinutes = (int) ($appointment->duration_minutes ?? 30);
-                $startCarbon = Carbon::parse($appointment->appointment_date->format('Y-m-d') . ' ' . $appointment->appointment_time->format('H:i:s'));
+                $startCarbon = Carbon::parse($appointment->appointment_date->format('Y-m-d').' '.$appointment->appointment_time->format('H:i:s'));
                 $startStr = $startCarbon->format('Y-m-d\TH:i:s');
                 $endStr = $startCarbon->copy()->addMinutes($durationMinutes)->format('Y-m-d\TH:i:s');
 
                 return [
                     'id' => $appointment->id,
                     'title' => $appointment->is_external
-                        ? ('External - ' . $appointment->service->title)
-                        : ($appointment->service->title . ' - ' . $appointment->client_name),
+                        ? ('External - '.$appointment->service->title)
+                        : ($appointment->service->title.' - '.$appointment->client_name),
                     'start' => $startStr,
                     'end' => $endStr,
                     'backgroundColor' => $color,
@@ -528,12 +535,21 @@ class AppointmentController extends Controller
                         'status' => $appointment->status,
                         'is_external' => (bool) $appointment->is_external,
                         'service_id' => $appointment->service_id,
-                        'client_name' => $appointment->client_name . ' ' . $appointment->client_surname,
+                        'client_name' => $appointment->client_name.' '.$appointment->client_surname,
                         'client_email' => $appointment->client_email ?? '',
                         'client_phone' => $appointment->client_phone ?? '',
                     ],
                 ];
             });
+
+        $googleEvents = ExternalCalendarEvent::blockingBetween(
+            (int) $professionalId,
+            $start->copy()->startOfDay(),
+            $end->copy()->endOfDay(),
+        )->map(fn (ExternalCalendarEvent $event) => $event->toCalendarEvent());
+
+        $appointments = $appointments->concat($googleEvents)->values();
+
         // Get availabilities (for display as available slots) - by date in range
         $availabilitiesQuery = ServiceAvailability::whereHas('service', function ($q) use ($professionalId) {
             $q->where('user_id', $professionalId);
@@ -549,10 +565,11 @@ class AppointmentController extends Controller
         $availabilities = $availabilitiesQuery->get()
             ->map(function ($availability) {
                 $dateStr = $availability->availability_date->format('Y-m-d');
+
                 return [
                     'title' => __('web.booking.event_available'),
-                    'start' => $dateStr . 'T' . $availability->start_time->format('H:i:s'),
-                    'end' => $dateStr . 'T' . $availability->end_time->format('H:i:s'),
+                    'start' => $dateStr.'T'.$availability->start_time->format('H:i:s'),
+                    'end' => $dateStr.'T'.$availability->end_time->format('H:i:s'),
                     'color' => '#00b3f1',
                     'display' => 'background',
                     'rendering' => 'background',
@@ -593,8 +610,8 @@ class AppointmentController extends Controller
         $slots = [];
         $now = now();
         foreach ($availabilities as $availability) {
-            $start = Carbon::parse($dateStr . ' ' . $availability->start_time->format('H:i:s'));
-            $end = Carbon::parse($dateStr . ' ' . $availability->end_time->format('H:i:s'));
+            $start = Carbon::parse($dateStr.' '.$availability->start_time->format('H:i:s'));
+            $end = Carbon::parse($dateStr.' '.$availability->end_time->format('H:i:s'));
             $step = (int) ($availability->slot_duration_minutes ?? 60);
             if ($step < 30) {
                 $step = 30;
@@ -659,7 +676,7 @@ class AppointmentController extends Controller
             ->where('user_type', 3)
             ->first();
 
-        if (!$professional) {
+        if (! $professional) {
             return response()->json(['error' => __('web.booking.professional_not_found')], 404);
         }
 
@@ -675,7 +692,7 @@ class AppointmentController extends Controller
             ->where('is_active', true)
             ->first();
 
-        if (!$service) {
+        if (! $service) {
             return response()->json(['error' => __('web.booking.service_not_found_unavailable')], 404);
         }
 
@@ -707,13 +724,19 @@ class AppointmentController extends Controller
             ->get()
             ->groupBy(fn ($apt) => $apt->appointment_date->format('Y-m-d'));
 
+        $externalEvents = ExternalCalendarEvent::blockingBetween(
+            (int) $professional->id,
+            Carbon::parse($rangeStart)->startOfDay(),
+            Carbon::parse($rangeEnd)->endOfDay(),
+        );
+
         $now = now();
         $events = [];
 
         foreach ($availabilities as $availability) {
             $dateStr = $availability->availability_date->format('Y-m-d');
-            $slotStart = Carbon::parse($dateStr . ' ' . $availability->start_time->format('H:i:s'));
-            $slotEnd = Carbon::parse($dateStr . ' ' . $availability->end_time->format('H:i:s'));
+            $slotStart = Carbon::parse($dateStr.' '.$availability->start_time->format('H:i:s'));
+            $slotEnd = Carbon::parse($dateStr.' '.$availability->end_time->format('H:i:s'));
             $clockDurationM = $slotStart->diffInMinutes($slotEnd);
             $slotDurationPref = (int) ($availability->slot_duration_minutes ?? 60);
             // Prefer declared duration so 23:00–23:59 with pref=60 still renders as 1h (no ghost 23:30).
@@ -732,7 +755,21 @@ class AppointmentController extends Controller
                         return $apt;
                     }
                 }
+
                 return null;
+            };
+
+            $externalBlocks = function ($segStart, $segEnd) use ($externalEvents, $dateStr) {
+                $segStartM = (int) $segStart->format('H') * 60 + (int) $segStart->format('i');
+                $segEndM = (int) $segEnd->format('H') * 60 + (int) $segEnd->format('i');
+                foreach ($externalEvents as $event) {
+                    $range = $event->minuteRangeOnDate($dateStr);
+                    if ($range && Appointment::rangesOverlap($segStartM, $segEndM, $range[0], $range[1])) {
+                        return true;
+                    }
+                }
+
+                return false;
             };
 
             $current = $slotStart->copy();
@@ -749,7 +786,8 @@ class AppointmentController extends Controller
                 }
 
                 $fullHourFree = $treatAsFullHour
-                    && ! $overlapsSegment($current->copy(), $segmentEnd60->copy());
+                    && ! $overlapsSegment($current->copy(), $segmentEnd60->copy())
+                    && ! $externalBlocks($current->copy(), $segmentEnd60->copy());
 
                 if ($appointment) {
                     // Only expose Waiting/Booked for the owning professional or the booking customer.
@@ -757,7 +795,7 @@ class AppointmentController extends Controller
                     $sameService = (int) $appointment->service_id === (int) $service->id;
 
                     $appointmentDuration = (int) ($appointment->duration_minutes ?? 30);
-                    $appointmentStart = Carbon::parse($appointment->appointment_date->format('Y-m-d') . ' ' . $appointment->appointment_time->format('H:i:s'));
+                    $appointmentStart = Carbon::parse($appointment->appointment_date->format('Y-m-d').' '.$appointment->appointment_time->format('H:i:s'));
                     $appointmentEnd = $appointmentStart->copy()->addMinutes($appointmentDuration);
 
                     if ($sameService && ($isOwner || $isOwnBooking)) {
@@ -773,7 +811,7 @@ class AppointmentController extends Controller
 
                         if ($isOwner) {
                             $extendedProps['service_title'] = $appointment->service->title ?? '';
-                            $extendedProps['client_name'] = trim(($appointment->client_name ?? '') . ' ' . ($appointment->client_surname ?? ''));
+                            $extendedProps['client_name'] = trim(($appointment->client_name ?? '').' '.($appointment->client_surname ?? ''));
                             $extendedProps['client_email'] = $appointment->client_email ?? '';
                             $extendedProps['client_phone'] = $appointment->client_phone ?? '';
                             $extendedProps['appointment_id'] = $appointment->id;
@@ -781,8 +819,8 @@ class AppointmentController extends Controller
 
                         $events[] = [
                             'title' => $title,
-                            'start' => $dateStr . 'T' . $appointmentStart->format('H:i:s'),
-                            'end' => $dateStr . 'T' . $appointmentEnd->format('H:i:s'),
+                            'start' => $dateStr.'T'.$appointmentStart->format('H:i:s'),
+                            'end' => $dateStr.'T'.$appointmentEnd->format('H:i:s'),
                             'color' => $color,
                             'extendedProps' => $extendedProps,
                         ];
@@ -790,6 +828,13 @@ class AppointmentController extends Controller
 
                     // Always advance past occupied time so Available is not shown on top.
                     $current = $appointmentEnd->greaterThan($current) ? $appointmentEnd->copy() : $current->copy()->addMinutes(30);
+
+                    continue;
+                }
+
+                if ($externalBlocks($current->copy(), $segmentEnd30->copy())) {
+                    $current->addMinutes(30);
+
                     continue;
                 }
 
@@ -797,6 +842,7 @@ class AppointmentController extends Controller
                 $slotIsPast = $current->lte($now);
                 if ($slotIsPast && ! $isOwner) {
                     $current->addMinutes($fullHourFree ? 60 : 30);
+
                     continue;
                 }
 
@@ -805,13 +851,13 @@ class AppointmentController extends Controller
                     if ($endDisplay->gt($slotEnd) && $slotDurationPref >= 60) {
                         $endDisplay = $slotEnd->copy()->addMinute(); // display full hour for 23:59 edges
                         if ($endDisplay->format('H:i') === '00:00') {
-                            $endDisplay = Carbon::parse($dateStr . ' 23:59:59');
+                            $endDisplay = Carbon::parse($dateStr.' 23:59:59');
                         }
                     }
                     $events[] = [
                         'title' => 'Available (1h)',
-                        'start' => $dateStr . 'T' . $current->format('H:i:s'),
-                        'end' => $dateStr . 'T' . ($segmentEnd60->lte($slotEnd) ? $segmentEnd60->format('H:i:s') : $slotEnd->format('H:i:s')),
+                        'start' => $dateStr.'T'.$current->format('H:i:s'),
+                        'end' => $dateStr.'T'.($segmentEnd60->lte($slotEnd) ? $segmentEnd60->format('H:i:s') : $slotEnd->format('H:i:s')),
                         'color' => '#00b3f1',
                         'extendedProps' => [
                             'availability_id' => $availability->id,
@@ -822,6 +868,7 @@ class AppointmentController extends Controller
                         ],
                     ];
                     $current->addMinutes(60);
+
                     continue;
                 }
 
@@ -832,8 +879,8 @@ class AppointmentController extends Controller
                 $segmentEnd = $segmentEnd30->lte($slotEnd) ? $segmentEnd30->copy() : $slotEnd->copy();
                 $events[] = [
                     'title' => 'Available',
-                    'start' => $dateStr . 'T' . $current->format('H:i:s'),
-                    'end' => $dateStr . 'T' . $segmentEnd->format('H:i:s'),
+                    'start' => $dateStr.'T'.$current->format('H:i:s'),
+                    'end' => $dateStr.'T'.$segmentEnd->format('H:i:s'),
                     'color' => '#00b3f1',
                     'extendedProps' => [
                         'availability_id' => $availability->id,
@@ -859,15 +906,15 @@ class AppointmentController extends Controller
 
             $existingKeys = [];
             foreach ($events as $ev) {
-                $existingKeys[$ev['start'] . '|' . $ev['end']] = true;
+                $existingKeys[$ev['start'].'|'.$ev['end']] = true;
             }
 
             foreach ($externalAppointments as $appointment) {
                 $durationMinutes = (int) ($appointment->duration_minutes ?? 30);
-                $startCarbon = Carbon::parse($appointment->appointment_date->format('Y-m-d') . ' ' . $appointment->appointment_time->format('H:i:s'));
+                $startCarbon = Carbon::parse($appointment->appointment_date->format('Y-m-d').' '.$appointment->appointment_time->format('H:i:s'));
                 $startStr = $startCarbon->format('Y-m-d\TH:i:s');
                 $endStr = $startCarbon->copy()->addMinutes($durationMinutes)->format('Y-m-d\TH:i:s');
-                $key = $startStr . '|' . $endStr;
+                $key = $startStr.'|'.$endStr;
 
                 if (isset($existingKeys[$key])) {
                     continue;
@@ -893,7 +940,7 @@ class AppointmentController extends Controller
                         'status' => $appointment->status,
                         'is_external' => true,
                         'service_title' => $appointment->service->title ?? '',
-                        'client_name' => trim(($appointment->client_name ?? '') . ' ' . ($appointment->client_surname ?? '')),
+                        'client_name' => trim(($appointment->client_name ?? '').' '.($appointment->client_surname ?? '')),
                         'client_email' => $appointment->client_email ?? '',
                         'client_phone' => $appointment->client_phone ?? '',
                         'appointment_id' => $appointment->id,
@@ -901,6 +948,14 @@ class AppointmentController extends Controller
                 ];
 
                 $existingKeys[$key] = true;
+            }
+        }
+
+        // Google events are visible only to the owning professional. Everyone else
+        // just loses the overlapping slots (handled above) so titles stay private.
+        if ($isOwner) {
+            foreach ($externalEvents as $event) {
+                $events[] = $event->toCalendarEvent();
             }
         }
 
@@ -945,7 +1000,9 @@ class AppointmentController extends Controller
             ->whereIn('status', ['pending', 'confirmed'])
             ->get();
 
-        $overlaps = function ($segStartM, $segEndM) use ($appointmentsForDate) {
+        $externalEvents = ExternalCalendarEvent::blockingOnDate((int) $professional->id, $dateStr);
+
+        $overlaps = function ($segStartM, $segEndM) use ($appointmentsForDate, $externalEvents, $dateStr) {
             foreach ($appointmentsForDate as $apt) {
                 $dur = (int) ($apt->duration_minutes ?? 30);
                 $aptStartM = (int) $apt->appointment_time->format('H') * 60 + (int) $apt->appointment_time->format('i');
@@ -954,14 +1011,21 @@ class AppointmentController extends Controller
                     return true;
                 }
             }
+            foreach ($externalEvents as $event) {
+                $range = $event->minuteRangeOnDate($dateStr);
+                if ($range && Appointment::rangesOverlap($segStartM, $segEndM, $range[0], $range[1])) {
+                    return true;
+                }
+            }
+
             return false;
         };
 
         $slots = [];
         $now = now();
         foreach ($availabilities as $availability) {
-            $start = Carbon::parse($dateStr . ' ' . $availability->start_time->format('H:i:s'));
-            $end = Carbon::parse($dateStr . ' ' . $availability->end_time->format('H:i:s'));
+            $start = Carbon::parse($dateStr.' '.$availability->start_time->format('H:i:s'));
+            $end = Carbon::parse($dateStr.' '.$availability->end_time->format('H:i:s'));
             $current = $start->copy();
             $clockDurationM = $start->diffInMinutes($end);
             $slotDurationPref = (int) ($availability->slot_duration_minutes ?? 60);
@@ -971,6 +1035,7 @@ class AppointmentController extends Controller
             while ($current->lt($end)) {
                 if ($current->lte($now)) {
                     $current->addMinutes(30);
+
                     continue;
                 }
 
@@ -988,10 +1053,11 @@ class AppointmentController extends Controller
                 if ($booked60) {
                     $slots[] = [
                         'time' => $slotTime,
-                        'display' => $current->format('h:i A') . ' (1 hour)',
+                        'display' => $current->format('h:i A').' (1 hour)',
                         'duration_minutes' => 60,
                     ];
                     $current->addMinutes(60);
+
                     continue;
                 }
                 if (! $booked30 && $remaining >= 30) {
