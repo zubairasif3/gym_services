@@ -36,7 +36,14 @@ return [
     ],
 
     'stripe' => [
-        'key'    => env('STRIPE_KEY'),           // Your public key (Publishable key)
+        'key' => env('STRIPE_KEY'),           // Your public key (Publishable key)
         'secret' => env('STRIPE_SECRET'),        // Your secret key
+    ],
+
+    'google_calendar' => [
+        'client_id' => env('GOOGLE_CLIENT_ID'),
+        'client_secret' => env('GOOGLE_CLIENT_SECRET'),
+        'redirect_uri' => env('GOOGLE_REDIRECT_URI'),
+        'webhook_url' => env('GOOGLE_WEBHOOK_URL'),
     ],
 ];
