@@ -206,7 +206,7 @@
                                                          style="height: 200px; object-fit: cover;">
                                                 @else
                                                     <img class="w-100" 
-                                                         src="{{ asset('web/images/listings/g-1.jpg') }}" 
+                                                         src="{{ asset(\App\Support\PublicListingImage::FALLBACK) }}" 
                                                          alt="{{ $professional->name }}"
                                                          style="height: 200px; object-fit: cover;">
                                                 @endif

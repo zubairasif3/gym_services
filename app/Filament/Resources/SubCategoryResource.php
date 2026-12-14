@@ -102,6 +102,8 @@ class SubCategoryResource extends Resource
                             FileUpload::make('image')
                                 ->label(__('admin.fields.category_image'))
                                 ->image()
+                                ->disk('public')
+                                ->visibility('public')
                                 ->directory('subcategories')
                                 ->imageEditor()
                                 ->maxSize(5120) // 5MB

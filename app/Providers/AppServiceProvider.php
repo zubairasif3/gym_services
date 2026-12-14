@@ -33,20 +33,40 @@ class AppServiceProvider extends ServiceProvider
         Service::observe(ServiceObserver::class);
         Appointment::observe(AppointmentObserver::class);
 
-        // Share active categories with views when the table exists (skip during early boot/migrate).
-        $categories = collect();
-        try {
-            if (Schema::hasTable('categories')) {
-                $categories = Category::with(['gigs' => function ($query) {
-                    $query->where('gigs.is_active', true);
-                }, 'subcategories'])
-                    ->where('categories.is_active', true)
-                    ->get();
+        // Resolve at render time so tests/migrate are not stuck with an empty boot-time snapshot.
+        view()->composer('*', function ($view) {
+            if ($view->offsetExists('active_categories')) {
+                return;
             }
-        } catch (\Throwable $e) {
-            $categories = collect();
-        }
 
-        view()->share('active_categories', $categories);
+            $categories = collect();
+            try {
+                if (Schema::hasTable('categories')) {
+                    $categories = Category::with(['gigs' => function ($query) {
+                        $query->where('gigs.is_active', true);
+                    }, 'subcategories' => function ($query) {
+                        $query->where('is_active', true)->orderBy('name');
+                    }])
+                        ->where('categories.is_active', true)
+                        ->orderBy('display_order')
+                        ->orderBy('name')
+                        ->get();
+                }
+            } catch (\Throwable $e) {
+                $categories = collect();
+            }
+
+            $view->with('active_categories', $categories);
+            $view->with('registerSubcategoriesByCategory', $categories->mapWithKeys(function ($category) {
+                return [
+                    (string) $category->id => $category->subcategories
+                        ->map(fn ($subcategory) => [
+                            'id' => $subcategory->id,
+                            'name' => $subcategory->name,
+                        ])
+                        ->values(),
+                ];
+            }));
+        });
     }
 }

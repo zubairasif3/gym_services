@@ -149,6 +149,11 @@
         color: #222;
     }
 
+    .form-select-register option {
+        color: #222;
+        background: #fff;
+    }
+
     .password-wrapper {
         position: relative;
     }
@@ -579,7 +584,7 @@
                         <label class="form-label-register">
                             {{ __('web.register.choose_category') }}<span class="required">*</span>
                         </label>
-                        <select class="form-select-register @error('category_id') error @enderror" name="category_id" id="professional_category" required onchange="loadSubcategories(this.value, 'professional')">
+                        <select class="form-select-register @error('category_id') error @enderror" name="category_id" id="professional_category" required>
                             <option value="">{{ __('web.register.choose_category') }}</option>
                             @foreach($active_categories as $category)
                                 <option value="{{ $category->id }}" {{ old('category_id') == $category->id ? 'selected' : '' }}>{{ $category->name }}</option>
@@ -657,24 +662,6 @@
                     <p style="color: #00b3f1; font-size: 13px; margin-bottom: 20px; font-family: var(--body-font-family, 'DM Sans', sans-serif);">
                         {{ __('web.register.payment_note') }}
                     </p>
-                    @if(config('app.env') === 'local')
-                    <div id="stripe-config-warning" style="display: none; background: rgba(255, 68, 68, 0.1); border: 1px solid #ff4444; border-radius: 8px; padding: 12px; margin-bottom: 15px;">
-                        <p style="color: #ff4444; font-size: 12px; margin: 0; font-weight: 600; margin-bottom: 8px;">⚠️ Configuration Issue Detected</p>
-                        <p style="color: #ff4444; font-size: 11px; margin: 0; line-height: 1.5;">
-                            Live mode keys detected! Please update your <strong>.env</strong> file with TEST keys:<br>
-                            <code style="background: rgba(0,0,0,0.2); padding: 2px 6px; border-radius: 4px;">STRIPE_KEY=pk_test_...</code><br>
-                            <code style="background: rgba(0,0,0,0.2); padding: 2px 6px; border-radius: 4px;">STRIPE_SECRET=sk_test_...</code><br>
-                            <a href="https://dashboard.stripe.com/test/apikeys" target="_blank" style="color: #00b3f1; text-decoration: underline; font-size: 11px;">Get test keys from Stripe Dashboard →</a>
-                        </p>
-                    </div>
-                    <div id="test-mode-info" style="background: rgba(255, 193, 7, 0.1); border: 1px solid #ffc107; border-radius: 8px; padding: 12px; margin-bottom: 15px;">
-                        <p style="color: #ffc107; font-size: 12px; margin: 0; font-weight: 600; margin-bottom: 8px;">✅ Test Mode Active</p>
-                        <p style="color: #ffc107; font-size: 11px; margin: 0; line-height: 1.5;">
-                            Use test card: <strong>4242 4242 4242 4242</strong><br>
-                            Any future expiry date (e.g., 12/34) and any 3-digit CVC
-                        </p>
-                    </div>
-                    @endif
                     <div id="professional-card-element" style="padding: 12px; background: transparent; border: 1px solid #00b3f1; border-radius: 12px; margin-bottom: 10px;">
                         <!-- Stripe Elements will create form elements here -->
                     </div>
@@ -707,202 +694,147 @@
 @push('scripts')
 <script src="https://js.stripe.com/v3/"></script>
 <script>
-    // Initialize Stripe for Professional form
-    let professionalStripe;
-    let professionalCardElement;
-    let professionalCardErrors;
-    
-    document.addEventListener('DOMContentLoaded', function() {
-    const webRegisterTranslations = {
+    window.webRegisterTranslations = {
         selectCategoryFirst: @json(__('web.register.select_category_first')),
         optional: @json(__('web.register.optional')),
         selectSubcategory: @json(__('web.register.select_subcategory')),
+        createAccount: @json(__('web.register.create_account')),
+        processing: @json(__('web.register.processing')),
+        paymentFailed: @json(__('web.register.payment_failed')),
+        paymentCardRequired: @json(__('web.register.payment_card_required')),
     };
 
-        // Only initialize Stripe if we're on the professional tab
-        const professionalForm = document.getElementById('professionalForm');
-        if (professionalForm) {
-            professionalStripe = Stripe("{{ config('services.stripe.key') }}");
-            const professionalElements = professionalStripe.elements();
-            
-            professionalCardElement = professionalElements.create('card', {
-                style: {
-                    base: {
-                        color: '#ffffff',
-                        fontFamily: "'DM Sans', sans-serif",
-                        fontSize: '14px',
-                        '::placeholder': {
-                            color: '#999999',
-                        },
-                    },
-                    invalid: {
-                        color: '#ff4444',
-                    },
-                },
-            });
-            
-            professionalCardElement.mount('#professional-card-element');
-            
-            professionalCardErrors = document.getElementById('professional-card-errors');
-            
-            professionalCardElement.on('change', function(event) {
-                if (event.error) {
-                    professionalCardErrors.textContent = event.error.message;
-                } else {
-                    professionalCardErrors.textContent = '';
-                }
-            });
-        }
-    });
+    window.registerSubcategoriesByCategory = @json($registerSubcategoriesByCategory);
 
-    // Handle professional form submission with Stripe
-    const professionalForm = document.getElementById('professionalForm');
-    if (professionalForm) {
-        professionalForm.addEventListener('submit', async function(event) {
-            event.preventDefault();
-            
-            const submitBtn = document.getElementById('professional-submit-btn');
-            submitBtn.disabled = true;
-            submitBtn.textContent = 'Processing...';
-            
-            try {
-                // Create setup intent first (we'll handle this server-side after user creation)
-                // For now, we'll just validate the card and continue with form submission
-                const clientSecret = await getSetupIntentClientSecret();
-                
-                const {setupIntent, error} = await professionalStripe.confirmCardSetup(
-                    clientSecret, {
-                        payment_method: {
-                            card: professionalCardElement,
-                            billing_details: {
-                                name: document.querySelector('#professionalForm input[name="name"]').value + ' ' + document.querySelector('#professionalForm input[name="surname"]').value,
-                                email: document.querySelector('#professionalForm input[name="email"]').value,
-                            },
-                        },
-                    }
-                );
-                
-                if (error) {
-                    let errorMessage = error.message;
-                    
-                    // Provide helpful message in local environment
-                    @if(config('app.env') === 'local')
-                    if (errorMessage.includes('live mode') || errorMessage.includes('test card')) {
-                        errorMessage = '⚠️ Test card detected with live mode keys. Please check your .env file and ensure you are using Stripe TEST keys (pk_test_... and sk_test_...)';
-                    }
-                    @endif
-                    
-                    professionalCardErrors.textContent = errorMessage;
-                    professionalCardErrors.style.color = '#ff4444';
-                    submitBtn.disabled = false;
-                    submitBtn.textContent = 'Create Account';
-                    return;
-                }
-                
-                // Set the payment method ID in hidden field
-                document.getElementById('professional_payment_method_id').value = setupIntent.payment_method;
-                
-                // Now submit the form
-                professionalForm.submit();
-                
-            } catch (err) {
-                let errorMessage = err.message || 'An error occurred. Please try again.';
-                
-                @if(config('app.env') === 'local')
-                if (errorMessage.includes('test') || errorMessage.includes('STRIPE')) {
-                    errorMessage = '⚠️ Stripe Configuration Error: Please ensure your .env file contains TEST mode keys:\nSTRIPE_KEY=pk_test_...\nSTRIPE_SECRET=sk_test_...';
-                }
-                @endif
-                
-                professionalCardErrors.textContent = errorMessage;
-                professionalCardErrors.style.color = '#ff4444';
-                submitBtn.disabled = false;
-                submitBtn.textContent = 'Create Account';
+    let professionalStripe;
+    let professionalCardElement;
+    let professionalCardErrors;
+
+    function friendlyPaymentError(error) {
+        if (error && (error.type === 'card_error' || error.type === 'validation_error') && error.message) {
+            return error.message;
+        }
+        return window.webRegisterTranslations.paymentFailed;
+    }
+
+    function fillSubcategorySelects(list, prefix, restoreValues) {
+        ['1', '2', '3'].forEach(function (num) {
+            const select = document.getElementById(prefix + '_subcategory_' + num);
+            if (!select) {
+                return;
+            }
+            const isRequired = num === '1';
+            select.innerHTML = '';
+            const placeholder = document.createElement('option');
+            placeholder.value = '';
+            placeholder.textContent = isRequired
+                ? window.webRegisterTranslations.selectSubcategory
+                : window.webRegisterTranslations.optional;
+            select.appendChild(placeholder);
+            list.forEach(function (subcategory) {
+                const option = document.createElement('option');
+                option.value = subcategory.id;
+                option.textContent = subcategory.name;
+                select.appendChild(option);
+            });
+            if (restoreValues && restoreValues['subcategory_' + num]) {
+                select.value = restoreValues['subcategory_' + num];
             }
         });
     }
-    
-    // Function to get setup intent client secret
-    async function getSetupIntentClientSecret() {
-        // We'll create the setup intent on the server side
-        // For now, we'll use a temporary approach - create customer during registration
-        const response = await fetch('/api/create-setup-intent-for-registration', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRF-TOKEN': '{{ csrf_token() }}'
-            },
-            body: JSON.stringify({
-                email: document.querySelector('#professionalForm input[name="email"]').value,
-                name: document.querySelector('#professionalForm input[name="name"]').value
+
+    function resetSubcategorySelects(prefix) {
+        ['1', '2', '3'].forEach(function (num) {
+            const select = document.getElementById(prefix + '_subcategory_' + num);
+            if (!select) {
+                return;
+            }
+            select.innerHTML = '';
+            const option = document.createElement('option');
+            option.value = '';
+            option.textContent = num === '1'
+                ? window.webRegisterTranslations.selectCategoryFirst
+                : window.webRegisterTranslations.optional;
+            select.appendChild(option);
+        });
+    }
+
+    function loadSubcategories(categoryId, prefix, restoreValues) {
+        restoreValues = restoreValues || null;
+        if (!categoryId) {
+            resetSubcategorySelects(prefix);
+            return;
+        }
+
+        const embedded = (window.registerSubcategoriesByCategory || {})[String(categoryId)];
+        if (Array.isArray(embedded) && embedded.length) {
+            fillSubcategorySelects(embedded, prefix, restoreValues);
+            return;
+        }
+
+        fetch('/api/subcategories/' + encodeURIComponent(categoryId), {
+            headers: { 'Accept': 'application/json' },
+        })
+            .then(function (response) { return response.json(); })
+            .then(function (data) {
+                fillSubcategorySelects(Array.isArray(data) ? data : [], prefix, restoreValues);
             })
-        });
-        
-        const data = await response.json();
-        
-        // Check for errors from the API
-        if (data.error) {
-            throw new Error(data.message || 'Failed to create setup intent');
-        }
-        
-        return data.clientSecret;
-    }
-</script>
-<script>
-    // Tab switching
-    document.querySelectorAll('.register-tab').forEach(tab => {
-        tab.addEventListener('click', function() {
-            const tabName = this.getAttribute('data-tab');
-            
-            // Update tab styles
-            document.querySelectorAll('.register-tab').forEach(t => t.classList.remove('active'));
-            this.classList.add('active');
-            
-            // Show/hide forms
-            document.querySelectorAll('.tab-content').forEach(content => {
-                content.classList.remove('active');
+            .catch(function () {
+                resetSubcategorySelects(prefix);
             });
-            
-            if (tabName === 'customer') {
-                document.getElementById('customerForm').classList.add('active');
-            } else {
-                document.getElementById('professionalForm').classList.add('active');
-                // Re-initialize Stripe card element when switching to professional tab
-                if (professionalStripe && !professionalCardElement) {
-                    const professionalElements = professionalStripe.elements();
-                    professionalCardElement = professionalElements.create('card', {
-                        style: {
-                            base: {
-                                color: '#ffffff',
-                                fontFamily: "'DM Sans', sans-serif",
-                                fontSize: '14px',
-                                '::placeholder': {
-                                    color: '#999999',
-                                },
-                            },
-                            invalid: {
-                                color: '#ff4444',
-                            },
-                        },
-                    });
-                    professionalCardElement.mount('#professional-card-element');
-                    professionalCardElement.on('change', function(event) {
-                        if (event.error) {
-                            professionalCardErrors.textContent = event.error.message;
-                        } else {
-                            professionalCardErrors.textContent = '';
-                        }
-                    });
-                }
-            }
-        });
-    });
+    }
 
-    // Password toggle
+    function mountProfessionalCard() {
+        if (!professionalStripe || professionalCardElement) {
+            return;
+        }
+        const mount = document.getElementById('professional-card-element');
+        if (!mount) {
+            return;
+        }
+        const professionalElements = professionalStripe.elements();
+        professionalCardElement = professionalElements.create('card', {
+            style: {
+                base: {
+                    color: '#ffffff',
+                    fontFamily: "'DM Sans', sans-serif",
+                    fontSize: '14px',
+                    '::placeholder': { color: '#999999' },
+                },
+                invalid: { color: '#ff4444' },
+            },
+        });
+        professionalCardElement.mount('#professional-card-element');
+        professionalCardErrors = document.getElementById('professional-card-errors');
+        professionalCardElement.on('change', function (event) {
+            if (!professionalCardErrors) {
+                return;
+            }
+            professionalCardErrors.textContent = event.error ? friendlyPaymentError(event.error) : '';
+        });
+    }
+
+    function switchRegisterTab(tabName) {
+        document.querySelectorAll('.register-tab').forEach(function (tab) {
+            tab.classList.toggle('active', tab.getAttribute('data-tab') === tabName);
+        });
+        document.querySelectorAll('.tab-content').forEach(function (content) {
+            content.classList.remove('active');
+        });
+        if (tabName === 'customer') {
+            document.getElementById('customerForm').classList.add('active');
+        } else {
+            document.getElementById('professionalForm').classList.add('active');
+            mountProfessionalCard();
+        }
+    }
+
     function togglePassword(inputId, button) {
         const input = document.getElementById(inputId);
         const icon = button.querySelector('i');
-        
+        if (!input) {
+            return;
+        }
         if (input.type === 'password') {
             input.type = 'text';
             icon.classList.remove('fa-eye');
@@ -914,80 +846,99 @@
         }
     }
 
-    // Load subcategories when category is selected
-    function loadSubcategories(categoryId, prefix, restoreValues = null) {
-        if (!categoryId) {
-            // Reset subcategories
-            ['1', '2', '3'].forEach(num => {
-                const select = document.getElementById(`${prefix}_subcategory_${num}`);
-                if (select) {
-                    select.innerHTML = num === '1'
-                        ? '<option value="">' + webRegisterTranslations.selectCategoryFirst + '</option>'
-                        : '<option value="">' + webRegisterTranslations.optional + '</option>';
-                }
-            });
-            return;
-        }
-
-        fetch(`/api/subcategories/${categoryId}`)
-            .then(response => response.json())
-            .then(data => {
-                ['1', '2', '3'].forEach(num => {
-                    const select = document.getElementById(`${prefix}_subcategory_${num}`);
-                    if (select) {
-                        const isRequired = num === '1';
-                        select.innerHTML = isRequired 
-                            ? '<option value="">' + webRegisterTranslations.selectSubcategory + '</option>'
-                            : '<option value="">' + webRegisterTranslations.optional + '</option>';
-                        
-                        data.forEach(subcategory => {
-                            const option = document.createElement('option');
-                            option.value = subcategory.id;
-                            option.textContent = subcategory.name;
-                            select.appendChild(option);
-                        });
-                        
-                        // Restore old value if provided
-                        if (restoreValues && restoreValues[`subcategory_${num}`]) {
-                            select.value = restoreValues[`subcategory_${num}`];
-                        }
-                    }
-                });
+    async function getSetupIntentClientSecret() {
+        const response = await fetch('/api/create-setup-intent-for-registration', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-CSRF-TOKEN': '{{ csrf_token() }}'
+            },
+            body: JSON.stringify({
+                email: document.querySelector('#professionalForm input[name="email"]').value,
+                name: document.querySelector('#professionalForm input[name="name"]').value
             })
-            .catch(error => {
-                console.error('Error loading subcategories:', error);
-            });
+        });
+
+        const data = await response.json().catch(function () { return {}; });
+        if (!response.ok || data.error || !data.clientSecret) {
+            throw new Error(window.webRegisterTranslations.paymentFailed);
+        }
+        return data.clientSecret;
     }
 
-    // Check Stripe configuration on page load (for local environment)
-    @if(config('app.env') === 'local')
-    document.addEventListener('DOMContentLoaded', function() {
-        fetch('/api/check-stripe-config')
-            .then(response => response.json())
-            .then(data => {
-                if (data.isLocal) {
-                    const warningDiv = document.getElementById('stripe-config-warning');
-                    const testInfoDiv = document.getElementById('test-mode-info');
-                    
-                    if (data.hasKeys && (!data.isTestKey || !data.isTestSecret)) {
-                        // Show warning if live keys detected
-                        if (warningDiv) warningDiv.style.display = 'block';
-                        if (testInfoDiv) testInfoDiv.style.display = 'none';
-                    } else if (data.isTestKey && data.isTestSecret) {
-                        // Show test mode info if test keys are configured
-                        if (warningDiv) warningDiv.style.display = 'none';
-                        if (testInfoDiv) testInfoDiv.style.display = 'block';
+    document.addEventListener('DOMContentLoaded', function () {
+        const stripeKey = @json(config('services.stripe.key'));
+        const professionalForm = document.getElementById('professionalForm');
+
+        if (professionalForm && stripeKey && window.Stripe) {
+            professionalStripe = Stripe(stripeKey);
+            if (professionalForm.classList.contains('active')) {
+                mountProfessionalCard();
+            }
+        }
+
+        if (professionalForm) {
+            professionalForm.addEventListener('submit', async function (event) {
+                event.preventDefault();
+                const submitBtn = document.getElementById('professional-submit-btn');
+                const errorsEl = document.getElementById('professional-card-errors');
+                if (submitBtn) {
+                    submitBtn.disabled = true;
+                    submitBtn.textContent = window.webRegisterTranslations.processing;
+                }
+                try {
+                    if (!professionalStripe) {
+                        throw new Error(window.webRegisterTranslations.paymentFailed);
+                    }
+                    mountProfessionalCard();
+                    const clientSecret = await getSetupIntentClientSecret();
+                    const result = await professionalStripe.confirmCardSetup(clientSecret, {
+                        payment_method: {
+                            card: professionalCardElement,
+                            billing_details: {
+                                name: document.querySelector('#professionalForm input[name="name"]').value + ' ' + document.querySelector('#professionalForm input[name="surname"]').value,
+                                email: document.querySelector('#professionalForm input[name="email"]').value,
+                            },
+                        },
+                    });
+                    if (result.error) {
+                        if (errorsEl) {
+                            errorsEl.textContent = friendlyPaymentError(result.error);
+                        }
+                        if (submitBtn) {
+                            submitBtn.disabled = false;
+                            submitBtn.textContent = window.webRegisterTranslations.createAccount;
+                        }
+                        return;
+                    }
+                    document.getElementById('professional_payment_method_id').value = result.setupIntent.payment_method;
+                    professionalForm.submit();
+                } catch (err) {
+                    if (errorsEl) {
+                        errorsEl.textContent = window.webRegisterTranslations.paymentFailed;
+                    }
+                    if (submitBtn) {
+                        submitBtn.disabled = false;
+                        submitBtn.textContent = window.webRegisterTranslations.createAccount;
                     }
                 }
-            })
-            .catch(err => {
-                console.error('Error checking Stripe config:', err);
             });
-    });
-    @endif
+        }
 
-    // Restore form state on page load if validation errors occurred
-    document.addEventListener('DOMContentLoaded', function() {
+        document.querySelectorAll('.register-tab').forEach(function (tab) {
+            tab.addEventListener('click', function () {
+                switchRegisterTab(this.getAttribute('data-tab'));
+            });
+        });
+
+        const categorySelect = document.getElementById('professional_category');
+        if (categorySelect) {
+            categorySelect.addEventListener('change', function () {
+                loadSubcategories(this.value, 'professional');
+            });
+        }
+
         @php
             $oldUserType = old('user_type');
             $oldCategoryId = old('category_id');
@@ -1003,36 +954,13 @@
                 subcategory_2: @json($oldSubcategory2),
                 subcategory_3: @json($oldSubcategory3)
             };
-            
             if (oldUserType === '3') {
-                // Switch to professional tab
-                document.querySelectorAll('.register-tab').forEach(t => t.classList.remove('active'));
-                const professionalTab = document.querySelector('.register-tab[data-tab="professional"]');
-                if (professionalTab) professionalTab.classList.add('active');
-                
-                document.querySelectorAll('.tab-content').forEach(content => {
-                    content.classList.remove('active');
-                });
-                const professionalForm = document.getElementById('professionalForm');
-                if (professionalForm) professionalForm.classList.add('active');
-                
-                // Load subcategories if category was selected
+                switchRegisterTab('professional');
                 if (oldCategoryId) {
-                    setTimeout(() => {
-                        loadSubcategories(oldCategoryId, 'professional', restoreValues);
-                    }, 200);
+                    loadSubcategories(oldCategoryId, 'professional', restoreValues);
                 }
             } else if (oldUserType === '2') {
-                // Switch to customer tab
-                document.querySelectorAll('.register-tab').forEach(t => t.classList.remove('active'));
-                const customerTab = document.querySelector('.register-tab[data-tab="customer"]');
-                if (customerTab) customerTab.classList.add('active');
-                
-                document.querySelectorAll('.tab-content').forEach(content => {
-                    content.classList.remove('active');
-                });
-                const customerForm = document.getElementById('customerForm');
-                if (customerForm) customerForm.classList.add('active');
+                switchRegisterTab('customer');
             }
         @endif
     });

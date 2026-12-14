@@ -401,6 +401,18 @@ return [
         'payment_information' => 'Payment Information',
         'payment_note' => '30-day free trial, renewal 29 €/month or 290 €/year (payable in 3 installments)',
         'trial_note' => 'For the first 200 professionals the free trial is 90 days; once this limit is reached, new registrations will have a 30-day free trial.',
+        'processing' => 'Processing...',
+        'generic_error' => 'We could not complete your registration. Please check your details and try again.',
+        'payment_failed' => 'We could not verify your card. Please check the details and try again.',
+        'payment_card_required' => 'Please enter your card details to continue.',
+        'validation' => [
+            'category_required' => 'Please choose a category.',
+            'category_invalid' => 'Please choose a valid category.',
+            'subcategory_required' => 'Please choose a subcategory.',
+            'subcategory_invalid' => 'Please choose a valid subcategory for the selected category.',
+            'subcategory_duplicate' => 'Please choose different subcategories.',
+            'privacy' => 'Please accept the privacy policy to continue.',
+        ],
     ],
     'privacy_policy_page' => [
         'title' => 'Privacy Policy',

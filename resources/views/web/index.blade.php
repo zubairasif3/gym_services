@@ -22,16 +22,12 @@
           <div class="row">
             <div class="col-lg-12 wow fadeInUp" data-wow-delay="300ms">
               <div class="dots_none slider-dib-sm slider-5-grid vam_nav_style owl-theme owl-carousel">
-                @foreach($subcategories as $index => $subcategory)
+                @foreach($subcategories as $subcategory)
                   <div class="item">
                     <a href="{{ route('web.services', [$subcategory->category_id, $subcategory->id]) }}" class="text-decoration-none">
                       <div class="feature-style1 mb30 bdrs16">
                         <div class="feature-img bdrs16 overflow-hidden">
-                          @if($subcategory->image)
-                            <img class="w-100" src="{{ asset('storage/' . $subcategory->image) }}" alt="{{ $subcategory->name }}">
-                          @else
-                            <img class="w-100" src="{{ asset($staticImages[$index % count($staticImages)]) }}" alt="{{ $subcategory->name }}">
-                          @endif
+                          <img class="w-100" src="{{ $subcategory->imageUrl() }}" alt="{{ $subcategory->name }}">
                         </div>
                         <div class="feature-content d-flex align-items-end h-100">
                           <div class="bottom-area w-100">
@@ -98,7 +94,7 @@
                                                          style="height: 200px; object-fit: cover;">
                                                 @else
                                                     <img class="w-100" 
-                                                         src="{{ asset('web/images/listings/g-1.jpg') }}" 
+                                                         src="{{ asset(\App\Support\PublicListingImage::FALLBACK) }}" 
                                                          alt="{{ $professional->name }}"
                                                          style="height: 200px; object-fit: cover;">
                                                 @endif
