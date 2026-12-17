@@ -196,6 +196,8 @@ class GigResource extends Resource
                                         Forms\Components\FileUpload::make('gig_images')
                                             ->label(__('admin.fields.upload_images'))
                                             ->image()
+                                            ->disk('public')
+                                            ->visibility('public')
                                             ->multiple()
                                             ->directory('gigs/images')
                                             ->imageEditor()

@@ -151,6 +151,12 @@ jobs:
           php artisan optimize:clear
           php artisan optimize
           php artisan filament:optimize
-          php artisan storage:link || true
+          # Idempotent public/storage -> storage/app/public. --force refreshes a stale symlink.
+          # If public/storage is a real directory (not a link), leave it and log a warning.
+          if [ -d public/storage ] && [ ! -L public/storage ]; then
+            echo "WARNING: public/storage is a directory, not a symlink. Uploaded files may 404 until it is replaced with: php artisan storage:link --force" >&2
+          else
+            php artisan storage:link --force
+          fi
           chmod -R 755 storage bootstrap/cache && chmod -R 775 storage/logs
           EOF

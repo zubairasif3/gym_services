@@ -18,6 +18,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Str;
 use Illuminate\Auth\Events\PasswordReset;
+use Illuminate\Validation\Rule;
 use Stripe\Stripe;
 use Stripe\Customer;
 use Stripe\PaymentMethod;
@@ -154,30 +155,17 @@ class HomeController extends Controller
                 return $category;
             });
 
-        // Get subcategories with service count for the carousel (whereHas is MySQL + SQLite safe).
+        // All active subcategories for the carousel. Do not require an attached
+        // service — that left a single item which Owl cloned into identical slides.
         $subcategories = Subcategory::withCount([
             'services' => function ($query) {
                 $query->where('is_active', true);
             }
         ])
         ->where('is_active', true)
-        ->whereHas('services', function ($query) {
-            $query->where('is_active', true);
-        })
+        ->orderBy('display_order')
+        ->orderBy('name')
         ->get();
-
-        // Static fallback images array
-        $staticImages = [
-            'web/images/listings/professional-images/1.png',
-            'web/images/listings/professional-images/2.png',
-            'web/images/listings/professional-images/3.png',
-            'web/images/listings/professional-images/4.png',
-            'web/images/listings/professional-images/5.png',
-            'web/images/listings/professional-images/6.png',
-            'web/images/listings/professional-images/7.png',
-            'web/images/listings/professional-images/8.png',
-            'web/images/listings/professional-images/9.png'
-        ];
 
         $testimonials = $this->getDummyTestimonials(4);
 
@@ -185,7 +173,7 @@ class HomeController extends Controller
         // not individual services. Impressions are tracked when services are explicitly displayed
         // (e.g., on the professional profile page).
 
-        return view('web.index', compact('categories', 'subcategories', 'staticImages', 'testimonials'));
+        return view('web.index', compact('categories', 'subcategories', 'testimonials'));
     }
     public function search(Request $request)
     {
@@ -471,14 +459,36 @@ class HomeController extends Controller
                 $rules['business_name'] = 'nullable|string|max:255';
                 $rules['address'] = 'nullable|string|max:500';
                 $rules['cap'] = 'required|string|max:10';
-                $rules['category_id'] = 'required|exists:categories,id';
-                $rules['subcategory_1'] = 'required|exists:subcategories,id';
-                $rules['subcategory_2'] = 'nullable|exists:subcategories,id';
-                $rules['subcategory_3'] = 'nullable|exists:subcategories,id';
+                $rules['category_id'] = [
+                    'required',
+                    Rule::exists('categories', 'id')->where(fn ($query) => $query->where('is_active', true)),
+                ];
+                $belongsToSelectedCategory = function () use ($request) {
+                    return Rule::exists('subcategories', 'id')->where(function ($query) use ($request) {
+                        $query->where('is_active', true)
+                            ->where('category_id', $request->input('category_id'));
+                    });
+                };
+                $rules['subcategory_1'] = ['required', $belongsToSelectedCategory()];
+                $rules['subcategory_2'] = ['nullable', 'different:subcategory_1', $belongsToSelectedCategory()];
+                $rules['subcategory_3'] = ['nullable', 'different:subcategory_1', 'different:subcategory_2', $belongsToSelectedCategory()];
             }
 
+            $messages = [
+                'category_id.required' => __('web.register.validation.category_required'),
+                'category_id.exists' => __('web.register.validation.category_invalid'),
+                'subcategory_1.required' => __('web.register.validation.subcategory_required'),
+                'subcategory_1.exists' => __('web.register.validation.subcategory_invalid'),
+                'subcategory_2.exists' => __('web.register.validation.subcategory_invalid'),
+                'subcategory_2.different' => __('web.register.validation.subcategory_duplicate'),
+                'subcategory_3.exists' => __('web.register.validation.subcategory_invalid'),
+                'subcategory_3.different' => __('web.register.validation.subcategory_duplicate'),
+                'privacy_consent.required' => __('web.register.validation.privacy'),
+                'privacy_consent.accepted' => __('web.register.validation.privacy'),
+            ];
+
             // Validate the input
-            $validated = $request->validate($rules);
+            $validated = $request->validate($rules, $messages);
 
             // Use database transaction to ensure data consistency
             DB::beginTransaction();
@@ -617,9 +627,10 @@ class HomeController extends Controller
         } catch (\Illuminate\Validation\ValidationException $e) {
             return back()->withErrors($e->validator)->withInput();
         } catch (\Exception $e) {
-            Log::error('Registration error: ' . $e->getMessage());
+            Log::error('Registration error: '.$e->getMessage(), ['exception' => $e]);
+
             return back()
-                ->withErrors(['error' => 'An error occurred during registration. Please try again later.'])
+                ->with('error', __('web.register.generic_error'))
                 ->withInput();
         }
     }

@@ -263,6 +263,8 @@ class UserResource extends Resource
                                     ->label(__('admin.fields.profile_pic'))
                                     ->nullable()
                                     ->image()
+                                    ->disk('public')
+                                    ->visibility('public')
                                     ->directory('avartar'),
 
                                 TextInput::make('profile.phone')

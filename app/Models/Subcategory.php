@@ -2,7 +2,9 @@
 
 namespace App\Models;
 
+use App\Support\PublicListingImage;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Storage;
 
 class Subcategory extends Model
 {
@@ -10,6 +12,15 @@ class Subcategory extends Model
     protected $fillable = [
         'category_id', 'name', 'slug', 'description', 'display_order', 'is_active', 'image'
     ];
+
+    public function imageUrl(): string
+    {
+        if (filled($this->image) && Storage::disk('public')->exists($this->image)) {
+            return asset('storage/'.$this->image);
+        }
+
+        return PublicListingImage::fallbackUrl((int) $this->id);
+    }
 
     protected $casts = [
         'is_active' => 'boolean',

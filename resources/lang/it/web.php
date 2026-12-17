@@ -401,6 +401,18 @@ return [
         'payment_information' => 'Informazioni pagamento',
         'payment_note' => 'Prova gratuita di 30 giorni, rinnovo 29 €/mese o 290 €/anno (pagabile in 3 rate)',
         'trial_note' => 'Per i primi 200 professionisti la prova gratuita e di 90 giorni; raggiunto questo limite, le nuove registrazioni avranno una prova gratuita di 30 giorni.',
+        'processing' => 'Elaborazione...',
+        'generic_error' => 'Non e stato possibile completare la registrazione. Controlla i dati e riprova.',
+        'payment_failed' => 'Non e stato possibile verificare la carta. Controlla i dati e riprova.',
+        'payment_card_required' => 'Inserisci i dati della carta per continuare.',
+        'validation' => [
+            'category_required' => 'Seleziona una categoria.',
+            'category_invalid' => 'Seleziona una categoria valida.',
+            'subcategory_required' => 'Seleziona una sottocategoria.',
+            'subcategory_invalid' => 'Seleziona una sottocategoria valida per la categoria scelta.',
+            'subcategory_duplicate' => 'Seleziona sottocategorie diverse.',
+            'privacy' => 'Accetta la privacy policy per continuare.',
+        ],
     ],
     'privacy_policy_page' => [
         'title' => 'Privacy Policy',
