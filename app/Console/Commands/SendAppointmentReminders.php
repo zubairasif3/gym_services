@@ -61,11 +61,20 @@ class SendAppointmentReminders extends Command
                         return;
                     }
 
-                    if ($locked->client) {
-                        $locked->client->notify(new AppointmentReminderNotification($locked));
-                    }
-                    if ($locked->professional) {
-                        $locked->professional->notify(new AppointmentReminderNotification($locked));
+                    $isExternal = $locked->is_external
+                        || ((int) $locked->client_id === (int) $locked->professional_id);
+
+                    if ($isExternal) {
+                        if ($locked->professional) {
+                            $locked->professional->notify(new AppointmentReminderNotification($locked));
+                        }
+                    } else {
+                        if ($locked->client) {
+                            $locked->client->notify(new AppointmentReminderNotification($locked));
+                        }
+                        if ($locked->professional && (int) $locked->professional_id !== (int) $locked->client_id) {
+                            $locked->professional->notify(new AppointmentReminderNotification($locked));
+                        }
                     }
 
                     AppointmentReminder::create([

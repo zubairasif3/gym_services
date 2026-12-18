@@ -33,6 +33,37 @@ class ServiceAvailability extends Model
     }
 
     /**
+     * True when a pending/confirmed appointment overlaps this availability window.
+     */
+    public function hasActiveAppointments(): bool
+    {
+        $service = $this->service;
+        if (! $service) {
+            return false;
+        }
+
+        $dateStr = $this->availability_date->format('Y-m-d');
+        $startM = ((int) $this->start_time->format('H') * 60) + (int) $this->start_time->format('i');
+        $endM = ((int) $this->end_time->format('H') * 60) + (int) $this->end_time->format('i');
+
+        $appointments = Appointment::query()
+            ->where('service_id', $service->id)
+            ->whereDate('appointment_date', $dateStr)
+            ->whereIn('status', ['pending', 'confirmed'])
+            ->get();
+
+        foreach ($appointments as $appointment) {
+            $aptStart = ((int) $appointment->appointment_time->format('H') * 60) + (int) $appointment->appointment_time->format('i');
+            $aptEnd = $aptStart + (int) ($appointment->duration_minutes ?? 30);
+            if (Appointment::rangesOverlap($startM, $endM, $aptStart, $aptEnd)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Scope to get active availabilities only
      */
     public function scopeActive($query)

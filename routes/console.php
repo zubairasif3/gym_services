@@ -13,8 +13,7 @@ Artisan::command('inspire', function () {
 // Schedule appointment reminders to run hourly
 Schedule::command('appointments:send-reminders')
     ->hourly()
-    ->withoutOverlapping()
-    ->runInBackground();
+    ->withoutOverlapping();
 
 // Inbound Google Calendar sync fallback (webhooks are best-effort on cPanel).
 Schedule::command('google-calendar:sync')

@@ -266,14 +266,20 @@ class ServiceAvailabilityController extends Controller
     public function destroy(ServiceAvailability $serviceAvailability)
     {
         if ($serviceAvailability->service->user_id !== Auth::id() || Auth::user()->user_type !== 3) {
-            return response()->json(['error' => 'Unauthorized.'], 403);
+            return response()->json(['error' => __('web.booking.unauthorized')], 403);
+        }
+
+        if ($serviceAvailability->hasActiveAppointments()) {
+            return response()->json([
+                'error' => __('web.booking.cannot_delete_availability_with_bookings'),
+            ], 422);
         }
 
         $serviceAvailability->delete();
 
         return response()->json([
             'success' => true,
-            'message' => 'Availability deleted successfully.',
+            'message' => __('web.booking.availability_deleted'),
         ]);
     }
 
