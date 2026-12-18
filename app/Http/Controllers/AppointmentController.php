@@ -38,35 +38,53 @@ class AppointmentController extends Controller
      */
     public function book($username)
     {
-        $professional = User::where('username', $username)
-            ->where('user_type', 3)
-            ->with(['services' => function ($query) {
-                $query->where('is_active', true);
-            }])
-            ->firstOrFail(); // Soft-deleted professionals are excluded by SoftDeletes → 404
+        try {
+            $professional = User::where('username', $username)
+                ->where('user_type', 3)
+                ->with(['services' => function ($query) {
+                    $query->where('is_active', true);
+                }])
+                ->firstOrFail();
 
-        // Allow clients to book, or the professional owner to manage their calendar
-        if (Auth::check() && Auth::user()->user_type !== 2 && Auth::id() != $professional->id) {
-            return redirect()->back()->with('error', __('web.booking.only_clients_book'));
+            $authUser = Auth::user();
+            $authType = $authUser ? (int) $authUser->user_type : null;
+            $isOwner = $authUser && (int) $authUser->id === (int) $professional->id;
+
+            // Allow clients to book, or the professional owner to manage their calendar.
+            // Use a named route instead of back() so missing referers cannot 500/loop.
+            if ($authUser && $authType !== 2 && ! $isOwner) {
+                return redirect()->route('web.index')->with('error', __('web.booking.only_clients_book'));
+            }
+
+            $isServiceOwner = $authUser && (
+                $isOwner
+                || ($authUser->username && $professional->username && $authUser->username === $professional->username)
+            );
+
+            Log::info('[Booking] book()', [
+                'url_username' => $username,
+                'professional_id' => $professional->id,
+                'professional_username' => $professional->username,
+                'auth_id' => $authUser?->id,
+                'auth_username' => $authUser->username ?? null,
+                'auth_email' => $authUser->email ?? null,
+                'isServiceOwner' => $isServiceOwner,
+            ]);
+
+            return view('web.appointments.book', compact('professional', 'isServiceOwner'));
+        } catch (\Illuminate\Database\Eloquent\ModelNotFoundException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            Log::error('[Booking] book() failed', [
+                'url_username' => $username,
+                'auth_id' => Auth::id(),
+                'exception' => $e->getMessage(),
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
+            ]);
+
+            throw $e;
         }
-
-        // Show + add-slot button when the logged-in user is this professional (by id or username)
-        $isServiceOwner = Auth::check() && (
-            (int) Auth::id() === (int) $professional->id
-            || (Auth::user()->username && Auth::user()->username === $professional->username)
-        );
-
-        Log::info('[Booking] book()', [
-            'url_username' => $username,
-            'professional_id' => $professional->id,
-            'professional_username' => $professional->username,
-            'auth_id' => Auth::check() ? Auth::id() : null,
-            'auth_username' => Auth::check() ? (Auth::user()->username ?? null) : null,
-            'auth_email' => Auth::check() ? Auth::user()->email : null,
-            'isServiceOwner' => $isServiceOwner,
-        ]);
-
-        return view('web.appointments.book', compact('professional', 'isServiceOwner'));
     }
 
     /**
@@ -252,7 +270,7 @@ class AppointmentController extends Controller
         // Professional email is queued with 10s delay to avoid Mailtrap "too many emails per second" (client email sends now).
         try {
             $user->notify(new AppointmentRequestReceived($appointment));
-            $professional->notify((new NewBookingRequest($appointment))->delay(now()->addSeconds(10)));
+            $professional->notify(new NewBookingRequest($appointment));
             $this->chatService->sendNewBookingRequestMessage($appointment);
         } catch (\Exception $e) {
             Log::error('Appointment store: notifications/chat failed after create', ['appointment_id' => $appointment->id, 'exception' => $e->getMessage(), 'trace' => $e->getTraceAsString()]);
@@ -318,8 +336,10 @@ class AppointmentController extends Controller
             return response()->json(['error' => __('web.booking.appointment_already_cancelled')], 422);
         }
 
-        // Check 24-hour window
-        if (! $appointment->canBeCancelled()) {
+        $isPendingRequest = $appointment->status === 'pending';
+
+        // Confirmed appointments keep the 24-hour window; pending requests can be withdrawn anytime.
+        if (! $isPendingRequest && ! $appointment->canBeCancelled()) {
             return response()->json([
                 'error' => __('web.booking.cancel_must_be_24h'),
             ], 422);
@@ -338,8 +358,9 @@ class AppointmentController extends Controller
                 'cancellation_reason' => $request->cancellation_reason,
             ]);
 
-            // Track cancellation
-            $this->cancellationService->trackCancellation($appointment->client_id);
+            if (! $isPendingRequest) {
+                $this->cancellationService->trackCancellation($appointment->client_id);
+            }
 
             // Send notification to professional
             $professional = $appointment->professional;
@@ -429,53 +450,59 @@ class AppointmentController extends Controller
             return response()->json(['error' => __('web.booking.unauthorized')], 403);
         }
 
-        DB::beginTransaction();
         try {
-            $durationMinutes = (int) ($request->duration_minutes ?? 30);
-            $dateStr = $request->appointment_date;
-            $slotStartCarbon = Carbon::createFromFormat('H:i', $request->appointment_time);
-            $ourStartM = (int) $slotStartCarbon->format('H') * 60 + (int) $slotStartCarbon->format('i');
-            $ourEndM = $ourStartM + $durationMinutes;
+            $appointment = DB::transaction(function () use ($request, $service) {
+                $durationMinutes = (int) ($request->duration_minutes ?? 30);
+                $dateStr = $request->appointment_date;
+                $slotStartCarbon = Carbon::createFromFormat('H:i', $request->appointment_time);
+                $ourStartM = (int) $slotStartCarbon->format('H') * 60 + (int) $slotStartCarbon->format('i');
+                $ourEndM = $ourStartM + $durationMinutes;
 
-            // Cross-service: professional cannot be double-booked on any service
-            $existing = Appointment::where('professional_id', Auth::id())
-                ->whereDate('appointment_date', $dateStr)
-                ->whereIn('status', ['pending', 'confirmed'])
-                ->lockForUpdate()
-                ->get();
+                $existing = Appointment::where('professional_id', Auth::id())
+                    ->whereDate('appointment_date', $dateStr)
+                    ->whereIn('status', ['pending', 'confirmed'])
+                    ->lockForUpdate()
+                    ->get();
 
-            if (Appointment::professionalHasOverlap(Auth::id(), $dateStr, $ourStartM, $ourEndM, null, $existing)) {
+                if (Appointment::professionalHasOverlap(Auth::id(), $dateStr, $ourStartM, $ourEndM, null, $existing)) {
+                    throw new \RuntimeException('slot_already_booked');
+                }
+
+                return Appointment::create([
+                    'service_id' => $service->id,
+                    'client_id' => Auth::id(),
+                    'professional_id' => Auth::id(),
+                    'appointment_date' => $request->appointment_date,
+                    'appointment_time' => $request->appointment_time,
+                    'duration_minutes' => $durationMinutes,
+                    'status' => 'confirmed',
+                    'is_external' => true,
+                    'external_color' => $request->external_color ?? '#00b3f1',
+                    'client_name' => 'External',
+                    'client_surname' => 'Appointment',
+                    'client_email' => Auth::user()->email,
+                    'client_date_of_birth' => now()->subYears(30),
+                ]);
+            });
+        } catch (\RuntimeException $e) {
+            if ($e->getMessage() === 'slot_already_booked') {
                 return response()->json(['error' => __('web.booking.slot_already_booked')], 422);
             }
 
-            $appointment = Appointment::create([
-                'service_id' => $service->id,
-                'client_id' => Auth::id(), // Use professional as client for external
-                'professional_id' => Auth::id(),
-                'appointment_date' => $request->appointment_date,
-                'appointment_time' => $request->appointment_time,
-                'duration_minutes' => $durationMinutes,
-                'status' => 'confirmed',
-                'is_external' => true,
-                'external_color' => $request->external_color ?? '#00b3f1',
-                'client_name' => 'External',
-                'client_surname' => 'Appointment',
-                'client_email' => Auth::user()->email,
-                'client_date_of_birth' => now()->subYears(30),
-            ]);
+            Log::error('External appointment create failed', ['exception' => $e->getMessage()]);
 
-            DB::commit();
-
-            return response()->json([
-                'success' => true,
-                'message' => __('web.booking.external_appointment_created_success'),
-                'appointment' => $appointment,
-            ]);
+            return response()->json(['error' => __('web.booking.external_appointment_failed')], 500);
         } catch (\Exception $e) {
-            DB::rollBack();
+            Log::error('External appointment create failed', ['exception' => $e->getMessage()]);
 
             return response()->json(['error' => __('web.booking.external_appointment_failed')], 500);
         }
+
+        return response()->json([
+            'success' => true,
+            'message' => __('web.booking.external_appointment_created_success'),
+            'appointment' => $appointment,
+        ]);
     }
 
     /**
@@ -799,7 +826,13 @@ class AppointmentController extends Controller
                     $appointmentEnd = $appointmentStart->copy()->addMinutes($appointmentDuration);
 
                     if ($sameService && ($isOwner || $isOwnBooking)) {
-                        $title = $appointment->status === 'pending' ? 'Waiting' : 'Booked';
+                        if ($isOwnBooking && ! $isOwner) {
+                            $title = $appointment->status === 'pending'
+                                ? __('web.booking.your_request')
+                                : __('web.booking.your_booking');
+                        } else {
+                            $title = $appointment->status === 'pending' ? 'Waiting' : 'Booked';
+                        }
                         $color = $appointment->status === 'pending' ? '#dc3545' : '#28a745';
                         $extendedProps = [
                             'time' => $appointment->appointment_time->format('H:i'),
@@ -807,6 +840,7 @@ class AppointmentController extends Controller
                             'bookable' => false,
                             'duration_minutes' => $appointmentDuration,
                             'status' => $appointment->status,
+                            'is_own_booking' => (bool) $isOwnBooking,
                         ];
 
                         if ($isOwner) {

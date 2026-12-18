@@ -6,6 +6,7 @@ use Filament\Models\Contracts\FilamentUser;
 use Filament\Models\Contracts\HasAvatar;
 use Filament\Panel;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
+use Illuminate\Contracts\Translation\HasLocalePreference;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Foundation\Auth\User as Authenticatable;
@@ -13,7 +14,7 @@ use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
-class User extends Authenticatable implements FilamentUser, HasAvatar, MustVerifyEmail
+class User extends Authenticatable implements FilamentUser, HasAvatar, HasLocalePreference, MustVerifyEmail
 {
     /** @use HasFactory<\Database\Factories\UserFactory> */
     use HasFactory, Notifiable, SoftDeletes;
@@ -77,6 +78,7 @@ class User extends Authenticatable implements FilamentUser, HasAvatar, MustVerif
         'default_payment_method',
         'stripe_customer_id',
         'user_type',
+        'locale',
         'followers_count',
         'following_count',
     ];
@@ -246,10 +248,12 @@ class User extends Authenticatable implements FilamentUser, HasAvatar, MustVerif
         }
 
         return (int) DB::table('followers')
-            ->join('users as follower_users', 'follower_users.id', '=', 'followers.follower_id')
+            ->join('users as follower_users', function ($join) {
+                $join->on('follower_users.id', '=', 'followers.follower_id')
+                    ->whereNull('follower_users.deleted_at');
+            })
             ->where('followers.following_id', $resolvedUserId)
-            ->distinct('followers.follower_id')
-            ->count('followers.follower_id');
+            ->count();
     }
 
     /**
@@ -264,10 +268,19 @@ class User extends Authenticatable implements FilamentUser, HasAvatar, MustVerif
         }
 
         return (int) DB::table('followers')
-            ->join('users as following_users', 'following_users.id', '=', 'followers.following_id')
+            ->join('users as following_users', function ($join) {
+                $join->on('following_users.id', '=', 'followers.following_id')
+                    ->whereNull('following_users.deleted_at');
+            })
             ->where('followers.follower_id', $resolvedUserId)
-            ->distinct('followers.following_id')
-            ->count('followers.following_id');
+            ->count();
+    }
+
+    public function preferredLocale(): string
+    {
+        $locale = $this->locale ?: app()->getLocale();
+
+        return in_array($locale, ['en', 'it'], true) ? $locale : 'en';
     }
 
     // Notifications Relationships

@@ -166,7 +166,7 @@ class AppointmentBookingFixesTest extends TestCase
         $this->actingAs($ownerCustomer);
         $own = $this->getJson('/appointments/book/calpro/calendar-data?service_id='.$service->id.'&start='.$date.'&end='.Carbon::parse($date)->addDay()->toDateString());
         $ownEvents = collect($own->json('events'));
-        $this->assertTrue($ownEvents->contains(fn ($e) => $e['title'] === 'Waiting'));
+        $this->assertTrue($ownEvents->contains(fn ($e) => in_array($e['title'], ['Waiting', __('web.booking.your_request')], true)));
 
         $this->actingAs($pro);
         $proView = $this->getJson('/appointments/book/calpro/calendar-data?service_id='.$service->id.'&start='.$date.'&end='.Carbon::parse($date)->addDay()->toDateString().'&as_owner=1');

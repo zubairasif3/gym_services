@@ -23,6 +23,10 @@ Route::post('/locale', function (Request $request) {
 
     session(['locale' => $locale]);
 
+    if (Auth::check()) {
+        Auth::user()->forceFill(['locale' => $locale])->saveQuietly();
+    }
+
     return back();
 })->name('locale.switch');
 

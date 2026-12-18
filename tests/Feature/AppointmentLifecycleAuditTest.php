@@ -87,7 +87,7 @@ class AppointmentLifecycleAuditTest extends TestCase
         $this->actingAs($other)
             ->from('/admin')
             ->get('/appointments/book/testpro.v2')
-            ->assertRedirect('/admin');
+            ->assertRedirect('/');
     }
 
     public function test_customer_can_book_available_slot_as_pending(): void
@@ -172,7 +172,9 @@ class AppointmentLifecycleAuditTest extends TestCase
                 'appointment_time' => '10:00',
                 'duration_minutes' => 60,
             ])
-            ->assertForbidden();
+            ->assertForbidden()
+            ->assertJsonPath('code', 'email_unverified')
+            ->assertJsonPath('error', __('web.booking.email_unverified_text'));
     }
 
     public function test_professional_can_confirm_pending_booking(): void
@@ -269,6 +271,7 @@ class AppointmentLifecycleAuditTest extends TestCase
 
         $this->assertNotNull($reminder, 'appointments:send-reminders is not registered on the scheduler');
         $this->assertSame('0 * * * *', $reminder->expression);
+        $this->assertFalse($reminder->runInBackground);
     }
 
     public function test_no_one_hour_reminder_window_exists(): void
@@ -333,9 +336,9 @@ class AppointmentLifecycleAuditTest extends TestCase
         Notification::assertNothingSent();
     }
 
-    public function test_only_new_booking_request_is_queued(): void
+    public function test_appointment_notifications_are_not_queued(): void
     {
-        $this->assertTrue(is_subclass_of(NewBookingRequest::class, ShouldQueue::class));
+        $this->assertFalse(is_subclass_of(NewBookingRequest::class, ShouldQueue::class));
         $this->assertFalse(is_subclass_of(AppointmentRequestReceived::class, ShouldQueue::class));
         $this->assertFalse(is_subclass_of(AppointmentConfirmed::class, ShouldQueue::class));
         $this->assertFalse(is_subclass_of(AppointmentCancelledByClient::class, ShouldQueue::class));
@@ -385,7 +388,7 @@ class AppointmentLifecycleAuditTest extends TestCase
         }
     }
 
-    public function test_appointment_email_bodies_are_not_translated(): void
+    public function test_appointment_email_bodies_are_translated_for_italian(): void
     {
         [$pro, $customer, $service, $date] = $this->bookingSetup();
         $appointment = $this->makePendingAppointment($pro, $customer, $service, $date)->load(['service', 'professional', 'client']);
@@ -393,8 +396,8 @@ class AppointmentLifecycleAuditTest extends TestCase
         app()->setLocale('it');
         $html = (new AppointmentConfirmed($appointment))->toMail($customer)->render();
 
-        $this->assertStringContainsString('Your appointment has been confirmed', $html);
-        $this->assertStringNotContainsString('confermato', strtolower($html));
+        $this->assertStringContainsString('confermato', strtolower($html));
+        $this->assertStringNotContainsString('Your appointment has been confirmed', $html);
     }
 
     public function test_database_notification_channel_writes_laravel_class_names_into_custom_table(): void
@@ -429,7 +432,7 @@ class AppointmentLifecycleAuditTest extends TestCase
         ]);
     }
 
-    public function test_external_appointment_reminder_notifies_the_professional_twice(): void
+    public function test_external_appointment_reminder_notifies_the_professional_once(): void
     {
         Notification::fake();
         [$pro, $customer, $service] = $this->bookingSetup();
@@ -446,7 +449,7 @@ class AppointmentLifecycleAuditTest extends TestCase
 
         Artisan::call('appointments:send-reminders');
 
-        Notification::assertSentToTimes($pro, AppointmentReminderNotification::class, 2);
+        Notification::assertSentToTimes($pro, AppointmentReminderNotification::class, 1);
         $this->assertNotNull($appointment->fresh()->reminder_sent_at);
     }
 
@@ -468,14 +471,36 @@ class AppointmentLifecycleAuditTest extends TestCase
         Notification::assertSentTo($pro, AppointmentCancelledByClient::class);
 
         $tracking = ClientCancellationTracking::getOrCreateForCurrentMonth($customer->id);
-        $this->assertSame(1, (int) $tracking->cancellation_count);
+        $this->assertSame(0, (int) $tracking->cancellation_count);
 
         $confirmed = $this->makePendingAppointment($pro, $customer, $service, $date, '11:00');
         $confirmed->update(['status' => 'confirmed']);
         $this->actingAs($customer)
             ->postJson('/appointments/'.$confirmed->id.'/cancel')
             ->assertOk();
-        $this->assertSame(2, (int) $tracking->fresh()->cancellation_count);
+        $this->assertSame(1, (int) $tracking->fresh()->cancellation_count);
+    }
+
+    public function test_pending_request_can_be_withdrawn_inside_24_hours_without_a_strike(): void
+    {
+        Notification::fake();
+        [$pro, $customer, $service] = $this->bookingSetup();
+        $appointment = $this->makeAppointment([
+            'service_id' => $service->id,
+            'client_id' => $customer->id,
+            'professional_id' => $pro->id,
+            'appointment_date' => now()->addHours(10)->toDateString(),
+            'appointment_time' => now()->addHours(10)->format('H:i'),
+            'status' => 'pending',
+        ]);
+
+        $this->actingAs($customer)
+            ->postJson('/appointments/'.$appointment->id.'/cancel')
+            ->assertOk();
+
+        $this->assertSame('cancelled', $appointment->fresh()->status);
+        $tracking = ClientCancellationTracking::getOrCreateForCurrentMonth($customer->id);
+        $this->assertSame(0, (int) $tracking->cancellation_count);
     }
 
     public function test_customer_cannot_cancel_inside_24_hour_window(): void
@@ -552,7 +577,7 @@ class AppointmentLifecycleAuditTest extends TestCase
         ])->assertOk();
     }
 
-    public function test_deleting_availability_does_not_cancel_the_appointment_and_hides_the_slot(): void
+    public function test_deleting_availability_with_active_bookings_is_rejected(): void
     {
         Notification::fake();
         [$pro, $customer, $service, $date] = $this->bookingSetup();
@@ -561,14 +586,11 @@ class AppointmentLifecycleAuditTest extends TestCase
 
         $this->actingAs($pro)
             ->deleteJson('/api/service-availabilities/'.$availability->id)
-            ->assertOk();
+            ->assertStatus(422)
+            ->assertJsonFragment(['error' => __('web.booking.cannot_delete_availability_with_bookings')]);
 
+        $this->assertNotNull(ServiceAvailability::find($availability->id));
         $this->assertSame('pending', $appointment->fresh()->status);
-        $this->assertNull(ServiceAvailability::find($availability->id));
-
-        $slots = $this->getJson('/appointments/book/'.$pro->username.'/available-slots?service_id='.$service->id.'&date='.$date);
-        $slots->assertOk();
-        $this->assertSame([], $slots->json('slots'));
     }
 
     public function test_filament_cancel_action_notifies_client(): void
@@ -587,7 +609,7 @@ class AppointmentLifecycleAuditTest extends TestCase
         Notification::assertSentTo($customer, AppointmentCancelledByProfessional::class);
     }
 
-    public function test_filament_delete_removes_appointment_and_reopens_slot_without_email(): void
+    public function test_filament_delete_removes_appointment_notifies_customer_and_reopens_slot(): void
     {
         Notification::fake();
         [$pro, $customer, $service, $date] = $this->bookingSetup();
@@ -601,7 +623,32 @@ class AppointmentLifecycleAuditTest extends TestCase
         $this->assertNull(Appointment::find($id));
         $this->assertTrue(ServiceAvailability::where('service_id', $service->id)->exists());
         $this->assertFalse(Appointment::professionalHasOverlap($pro->id, $date, 10 * 60, 11 * 60));
-        Notification::assertNothingSent();
+        Notification::assertSentTo($customer, AppointmentCancelledByProfessional::class);
+    }
+
+    public function test_customers_own_confirmed_slot_is_labeled_and_not_bookable(): void
+    {
+        [$pro, $customer, $service, $date] = $this->bookingSetup();
+        $this->makeAppointment([
+            'service_id' => $service->id,
+            'client_id' => $customer->id,
+            'professional_id' => $pro->id,
+            'appointment_date' => $date,
+            'appointment_time' => '10:00',
+            'duration_minutes' => 60,
+            'status' => 'confirmed',
+        ]);
+
+        $this->actingAs($customer);
+        $response = $this->getJson('/appointments/book/'.$pro->username.'/calendar-data?service_id='.$service->id.'&start='.$date.'&end='.Carbon::parse($date)->addDay()->toDateString());
+        $response->assertOk();
+        $events = collect($response->json('events'));
+        $own = $events->first(fn ($e) => ($e['extendedProps']['is_own_booking'] ?? false) === true);
+
+        $this->assertNotNull($own);
+        $this->assertSame(__('web.booking.your_booking'), $own['title']);
+        $this->assertFalse($own['extendedProps']['bookable']);
+        $this->assertFalse($events->contains(fn ($e) => ($e['extendedProps']['bookable'] ?? false) === true && str_starts_with($e['start'], $date.'T10:')));
     }
 
     public function test_filament_delete_clears_google_event_when_connected(): void

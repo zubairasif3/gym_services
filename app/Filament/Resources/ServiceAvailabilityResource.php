@@ -198,7 +198,18 @@ class ServiceAvailabilityResource extends Resource
             ])
             ->bulkActions([
                 Tables\Actions\BulkActionGroup::make([
-                    Tables\Actions\DeleteBulkAction::make(),
+                    Tables\Actions\DeleteBulkAction::make()
+                        ->before(function ($records) {
+                            foreach ($records as $record) {
+                                if (method_exists($record, 'hasActiveAppointments') && $record->hasActiveAppointments()) {
+                                    \Filament\Notifications\Notification::make()
+                                        ->danger()
+                                        ->title(__('web.booking.cannot_delete_availability_with_bookings'))
+                                        ->send();
+                                    throw new \Filament\Support\Exceptions\Halt;
+                                }
+                            }
+                        }),
                 ]),
             ]);
     }

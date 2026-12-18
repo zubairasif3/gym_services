@@ -28,36 +28,52 @@ class Toolbar extends Component
     public function loadCounts()
     {
         $user = auth()->user();
-        
-        // Load unread notifications count (excluding message notifications)
-        $this->notificationsCount = $user->unreadNotifications()
-            ->where('type', '!=', 'new_message')
-            ->count();
-        
-        // Load unread messages count
-        $this->messagesCount = $this->getUnreadMessagesCount();
-        
-        // Load following count
-        $this->followingCount = \App\Models\User::followingCount($user->id);
+        if (! $user) {
+            return;
+        }
+
+        try {
+            $this->notificationsCount = $user->unreadNotifications()
+                ->where('type', '!=', 'new_message')
+                ->count();
+        } catch (\Throwable $e) {
+            $this->notificationsCount = 0;
+        }
+
+        try {
+            $this->messagesCount = $this->getUnreadMessagesCount();
+        } catch (\Throwable $e) {
+            $this->messagesCount = 0;
+        }
+
+        try {
+            $this->followingCount = \App\Models\User::followingCount($user->id);
+        } catch (\Throwable $e) {
+            $this->followingCount = 0;
+        }
     }
     
     private function getUnreadMessagesCount()
     {
-        return \App\Models\ChatRoom::where(function($query) {
-            $query->where('sender_id', auth()->id())
-                  ->orWhere('receiver_id', auth()->id());
-        })
-        ->whereHas('messages', function($query) {
-            $query->where('sender_id', '!=', auth()->id())
-                  ->where('created_at', '>', function($subQuery) {
-                      $subQuery->select('last_read_at')
-                               ->from('chat_room_participants')
-                               ->whereColumn('chat_room_id', 'chat_messages.chat_room_id')
-                               ->where('user_id', auth()->id())
-                               ->limit(1);
-                  });
-        })
-        ->count();
+        $userId = auth()->id();
+        if (! $userId) {
+            return 0;
+        }
+
+        return (int) \App\Models\ChatRoom::query()
+            ->where(function ($query) use ($userId) {
+                $query->where('sender_id', $userId)
+                    ->orWhere('receiver_id', $userId);
+            })
+            ->whereHas('messages', function ($query) use ($userId) {
+                $query->where('sender_id', '!=', $userId)
+                    ->whereRaw(
+                        '(SELECT last_read_at FROM chat_room_participants WHERE chat_room_participants.chat_room_id = chat_messages.chat_room_id AND chat_room_participants.user_id = ? LIMIT 1) IS NULL
+                         OR chat_messages.created_at > (SELECT last_read_at FROM chat_room_participants WHERE chat_room_participants.chat_room_id = chat_messages.chat_room_id AND chat_room_participants.user_id = ? LIMIT 1)',
+                        [$userId, $userId]
+                    );
+            })
+            ->count();
     }
     
     public function toggleNotifications()

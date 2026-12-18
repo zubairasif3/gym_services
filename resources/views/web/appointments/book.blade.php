@@ -27,7 +27,7 @@
                     <option value="">{{ __('web.booking.select_service') }}</option>
                     @foreach($professional->services as $service)
                         <option value="{{ $service->id }}" data-price="{{ $service->price }}">
-                            {{ $service->title }} - €{{ number_format($service->price, 2) }}
+                            {{ $service->title }} - €{{ number_format((float) $service->price, 2) }}
                         </option>
                     @endforeach
                 </select>
@@ -744,6 +744,13 @@ document.addEventListener('DOMContentLoaded', function() {
     const webTranslations = {
         loginRequired: @json(__('web.booking.login_required')),
         loginRequiredText: @json(__('web.booking.login_required_text')),
+        emailUnverified: @json(__('web.booking.email_unverified')),
+        emailUnverifiedText: @json(__('web.booking.email_unverified_text')),
+        verifyEmailCta: @json(__('web.booking.verify_email_cta')),
+        yourBooking: @json(__('web.booking.your_booking')),
+        yourRequest: @json(__('web.booking.your_request')),
+        yourSlotTitle: @json(__('web.booking.your_slot_title')),
+        yourSlotText: @json(__('web.booking.your_slot_text')),
         submitting: @json(__('web.booking.submitting')),
         addSlot: @json(__('web.booking.add_slot')),
         configureSlot: @json(__('web.booking.configure_slot')),
@@ -822,6 +829,7 @@ document.addEventListener('DOMContentLoaded', function() {
         profileIncompleteHint: @json(__('web.booking.profile_incomplete_hint')),
     };
     const customerProfileUrl = @json(route('customer.profile'));
+    const verifyEmailUrl = @json(route('verification.notice'));
     const appointmentsIndexUrl = @json(route('appointments.index'));
     const serviceStorageKey = 'fitscout_selected_service_' + @json($professional->username);
     const singleServiceId = @json($professional->services->count() === 1 ? (string) $professional->services->first()->id : null);
@@ -856,8 +864,8 @@ document.addEventListener('DOMContentLoaded', function() {
     function slotStatusPhraseForSwal(eventTitle) {
         var t = (eventTitle || '').trim();
         var tl = t.toLowerCase();
-        if (tl === 'booked' || t === 'Prenotato') return webTranslations.slotStatusBooked;
-        if (tl === 'waiting' || t === 'In attesa') return webTranslations.slotStatusWaiting;
+        if (tl === 'booked' || t === 'Prenotato' || t === webTranslations.yourBooking) return webTranslations.slotStatusBooked;
+        if (tl === 'waiting' || t === 'In attesa' || t === webTranslations.yourRequest) return webTranslations.slotStatusWaiting;
         return webTranslations.slotStatusUnknown;
     }
     function formatSlotStatusLabel(status, eventTitle) {
@@ -876,12 +884,14 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     @php
-        $bookingUserData = Auth::check() ? [
-            'name' => Auth::user()->name,
-            'surname' => Auth::user()->surname,
-            'email' => Auth::user()->email,
-            'phone' => Auth::user()->profile?->phone ?? '',
-            'date_of_birth' => Auth::user()->profile?->date_of_birth?->format('Y-m-d') ?? ''
+        $authUser = Auth::user();
+        $bookingUserData = $authUser ? [
+            'name' => $authUser->name,
+            'surname' => $authUser->surname,
+            'email' => $authUser->email,
+            'phone' => $authUser->profile?->phone ?? '',
+            'date_of_birth' => $authUser->profile?->date_of_birth?->format('Y-m-d') ?? '',
+            'email_verified' => (bool) $authUser->hasVerifiedEmail(),
         ] : null;
     @endphp
     const bookingUser = @json($bookingUserData);
@@ -1490,8 +1500,19 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
                 var isBookedOrWaiting = (props.bookable === false)
                     || (props.status === 'confirmed' || props.status === 'pending')
-                    || ['Booked', 'Waiting', 'Prenotato', 'In attesa'].indexOf(evTitleTrim) !== -1;
+                    || props.is_own_booking
+                    || ['Booked', 'Waiting', 'Prenotato', 'In attesa', webTranslations.yourBooking, webTranslations.yourRequest].indexOf(evTitleTrim) !== -1;
                 if (isBookedOrWaiting) {
+                    if (!isServiceOwner && props.is_own_booking) {
+                        bookingSwal.fire({
+                            icon: 'info',
+                            title: webTranslations.yourSlotTitle,
+                            text: webTranslations.yourSlotText,
+                            confirmButtonText: webTranslations.ok,
+                            confirmButtonColor: '#00b3f1'
+                        });
+                        return;
+                    }
                     if (isServiceOwner) {
                         var modalEl = document.getElementById('appointment-details-modal');
                         if (modalEl) {
@@ -2099,7 +2120,24 @@ document.addEventListener('DOMContentLoaded', function() {
                 return;
             }
 
-            if (result.status === 401 || result.status === 403) {
+            if (result.status === 403 && result.data && result.data.code === 'email_unverified') {
+                resetBookingSubmitButton();
+                if (bookingConfirmModal) {
+                    try { bookingConfirmModal.hide(); } catch (e) {}
+                }
+                bookingSwal.fire({
+                    icon: 'info',
+                    title: webTranslations.emailUnverified,
+                    text: extractBookingErrorMessage(result.data, webTranslations.emailUnverifiedText),
+                    confirmButtonText: webTranslations.verifyEmailCta,
+                    confirmButtonColor: '#00b3f1'
+                }).then(function() {
+                    window.location.href = (result.data.verify_url || verifyEmailUrl);
+                });
+                return;
+            }
+
+            if (result.status === 401 || (result.status === 403 && !bookingUser)) {
                 resetBookingSubmitButton();
                 if (bookingConfirmModal) {
                     try { bookingConfirmModal.hide(); } catch (e) {}
